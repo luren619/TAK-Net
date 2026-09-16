@@ -1,0 +1,7 @@
+ml-collections==1.1.0
+numpy==2.5.1
+pillow==12.3.0
+scipy==1.18.0
+torch==2.6.0
+torchvision==0.21.0
+
