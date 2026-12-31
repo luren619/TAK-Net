@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,16 +7,25 @@ name = "tak-net"
 version = "0.1.0"
 description = "Paired B-mode/CEUS carotid wall segmentation with TAK-Net"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
   "ml-collections==1.1.0",
-  "numpy==2.5.1",
+  "numpy==2.2.6; python_version < '3.12'",
+  "numpy==2.5.1; python_version >= '3.12'",
   "pillow==12.3.0",
-  "scipy==1.18.0",
+  "scipy==1.15.3; python_version < '3.12'",
+  "scipy==1.18.0; python_version >= '3.12'",
   "torch==2.6.0",
   "torchvision==0.21.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<10",
+  "pytest-cov>=6,<8",
+  "ruff==0.17.8",
 ]
 
 [project.scripts]
@@ -30,4 +39,20 @@ taknet-evaluate = "taknet.cli.evaluate:main"
 where = ["src"]
 
 [tool.ruff]
-line-length = 100
+target-version = "py310"
+line-length = 88
+extend-exclude = ["src/taknet/_vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["taknet"]
+omit = ["*/_vendor/*"]
+
+[tool.coverage.report]
+show_missing = true
