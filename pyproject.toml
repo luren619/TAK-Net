@@ -31,6 +31,7 @@ dev = [
 [project.scripts]
 taknet-train = "taknet.cli.train:main"
 taknet-evaluate = "taknet.cli.evaluate:main"
+taknet-demo = "taknet.cli.demo:main"
 
 [tool.setuptools.package-data]
 "taknet._vendor.surface_distance" = ["LICENSE"]
