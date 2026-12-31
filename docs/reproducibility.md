@@ -63,6 +63,23 @@ for one finite score. Report which folds ran, metric units, calibrated image
 count and NSD tolerances. Missing physical metrics appear as NaN. With both
 masks empty the implemented test Dice is 0 and NSD is 1.
 
+### Surface metrics
+
+HD95 and ASSD are reported in pixels for all images and in millimetres for
+calibrated images. The conversion is 10 divided by the image's pixels per
+centimetre. NSD is a unitless score evaluated at a physical distance tolerance.
+The primary tolerance is 0.25 mm, with 0.50 and 1.00 mm for sensitivity
+analysis. [The implementation](../src/taknet/metrics.py#L224) follows
+Nikolov et al. (2021) and uses the marching-squares tables from
+[DeepMind surface-distance 0.1](../src/taknet/_vendor/surface_distance/).
+
+NSD weights each contour element by physical length. Elements touching
+ignored pixels or their one-pixel halo are excluded from both sums. Extracting
+contours before filtering avoids artificial boundaries around ignored regions.
+If both retained contours are empty, NSD is 1. If exactly one is empty, it is 0.
+
+### Demo outputs
+
 The public demo uses one synthetic ring and random weights. It checks the
 software path only. Clinical performance requires approved data, original
 splits, calibration and trained weights. No clinical scores are inferred from

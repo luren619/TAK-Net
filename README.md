@@ -1,148 +1,161 @@
 # TAK-Net
 
-[![CI](https://github.com/luren619/TAK-Net/actions/workflows/ci.yml/badge.svg)](https://github.com/luren619/TAK-Net/actions/workflows/ci.yml)
+**Dual-Modal Adaptive Fusion and Localization-Guided Carotid Wall Segmentation in Takayasu Arteritis**
 
-Official PyTorch implementation of **TAK-Net**, a paired B-mode/contrast-enhanced
-ultrasound (CEUS) network for carotid wall segmentation in Takayasu arteritis.
+[Method](#method) · [Quick start](#quick-start) · [Training](#training) · [Evaluation](#evaluation) · [Model code](src/taknet/models/taknet.py) · [Experiment configuration](configs/experiment.json)
 
-TAK-Net contains three task-oriented components:
+This repository provides the official PyTorch implementation of **TAK-Net**.
+Given a pair of longitudinal B-mode and contrast-enhanced ultrasound (CEUS)
+images of the same carotid artery segment, TAK-Net predicts a binary mask of
+the arterial wall.
 
-- **DAF** adaptively fuses aligned B-mode and CEUS features at corresponding encoder levels.
-- **MCE** aggregates full-scale features and calibrates multi-scale spatial context.
-- **LGD** predicts a detached localization map and uses it to guide decoder features.
+## Method
 
-A separate auxiliary segmentation head supervises high-resolution decoder features
-during training. The default inference interface returns only the main logits.
+The carotid wall is thin, and the visibility of its boundaries varies along
+the vessel. B-mode ultrasound shows tissue structure around the artery, while
+CEUS highlights the lumen–wall interface. TAK-Net learns how much to rely on
+each modality at each location. During decoding, it first estimates where
+the wall lies, then uses that estimate to refine the boundary.
 
-## Repository scope
+```mermaid
+flowchart LR
+    B["B-mode encoder"] --> F["DAF"]
+    C["CEUS encoder"] --> F
+    F --> M["MCE"]
+    M -->|Deepest scale| V["ViT"]
+    M -->|Three skip connections| D["Decoder with LGD"]
+    V --> D
+    D --> Y["Wall mask"]
+    classDef module fill:#e6f3f1,stroke:#26786e,color:#123d38
+    class F,M,D module
+```
 
-This repository includes training, evaluation, automated tests and a CPU demo.
-Clinical images, split lists, pretrained weights, checkpoints, and experiment logs are
-not redistributed.
+Two independent ResNetV2 encoders extract features at four resolutions.
+A 12-layer Vision Transformer processes the coarsest features, and a
+four-stage decoder reconstructs the mask. Three modules connect these stages.
+
+- **[Dual-Modal Adaptive Fusion (DAF)](src/taknet/models/taknet.py#L24)**
+  combines local and global context to weight B-mode and CEUS features
+  across spatial locations and channels at each resolution.
+- **[Multi-Scale Context Encoding (MCE)](src/taknet/models/taknet.py#L96)**
+  aligns features from all four scales at each target resolution. This
+  gives fine boundary features access to the surrounding anatomy.
+- **[Localization-Guided Decoding (LGD)](src/taknet/models/taknet.py#L145)**
+  predicts a coarse wall region after the second decoder stage. A spatial
+  gate uses this prediction to refine features before the third stage.
+  A dilated wall mask supervises the localization head. The gate receives
+  a detached copy of the resulting probability map.
+
+At encoder levels 2 and 3, [modality context residual calibration (MCRC)](src/taknet/models/taknet.py#L201)
+refines each modality before fusion. After cross-scale aggregation,
+[dilated spatial residual calibration (DSRC)](src/taknet/models/taknet.py#L273)
+combines three parallel 3 × 3 convolutions at dilation rates 1, 2 and 4
+with a global pooling branch.
 
 ## Quick start
 
-Run the following commands in a new checkout. Python 3.10, 3.11 and 3.12
-have been tested on CPU. Runtime and development dependencies are defined in
-[pyproject.toml](pyproject.toml). The requirements file delegates to that project.
+The paper experiments used Python 3.10, PyTorch 2.6.0 and torchvision 0.21.0.
+Install the package and run the model from the repository root.
 
 ```bash
 git clone https://github.com/luren619/TAK-Net.git
 cd TAK-Net
-python3.11 -m venv .venv
+python3.10 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+python -m pip install -e .
 taknet-demo
 ```
 
-The demo runs the full network with random weights on a synthetic 64 × 64
-pair. It loads the images, computes all three losses, writes a temporary
-mask and scores it. No clinical data, GPU, pretrained archive or network
-access is required after installation. Expect one sample and these shapes.
+The CPU demo uses random weights and a synthetic 64 × 64 image pair. It runs the
+forward pass, computes the [training losses](src/taknet/engine.py#L119)
+and evaluates the predicted mask. No downloads are needed after installation.
 
-| Output | Shape (N, C, H, W) |
-| --- | --- |
-| Segmentation logits | 1 × 2 × 64 × 64 |
-| Auxiliary logits | 1 × 1 × 32 × 32 |
-| Localization logits | 1 × 1 × 16 × 16 |
+<details>
+<summary>Run TAK-Net from Python at the paper resolution</summary>
 
-The printed loss and Dice are smoke-test diagnostics. Clinical scores cannot
-be reproduced from this public checkout alone.
+```python
+import torch
 
-## Project layout
+from taknet.config import ExperimentConfig
+from taknet.modeling import build_model
 
-| Path | Purpose |
-| --- | --- |
-| [src/taknet](src/taknet) | Paired data, losses, training, inference and metrics |
-| [models](src/taknet/models) | Dual encoders, DAF, MCE, LGD and transformer decoder |
-| [configs](configs) | Reference experiment settings |
-| [data](data/README.md) and [splits](splits/README.md) | Input format and patient-level partitioning |
-| [tests](tests) | Unit tests and offline integration tests |
-| [docs](docs/reproducibility.md) | Experiment protocol, output files and metric aggregation |
+cfg = ExperimentConfig.from_json("configs/experiment.json")
+model = build_model(cfg, torch.device("cpu"), load_pretrained=False).eval()
 
-## Paper experiment setup
+# Each modality is a grayscale image repeated across three channels.
+bmode = torch.rand(1, 3, 224, 224) * 2 - 1
+ceus = torch.rand(1, 3, 224, 224) * 2 - 1
 
-The paper experiments used Python 3.10, PyTorch 2.6.0, and torchvision 0.21.0.
-For a runtime-only environment, start from the repository root.
+with torch.inference_mode():
+    logits = model(bmode, ceus)
+    wall = logits.softmax(dim=1)[:, 1] >= cfg.threshold
 
-```bash
-python3.10 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e .
+print(wall.shape)  # torch.Size([1, 224, 224])
 ```
 
-Download the ImageNet-21k pretrained hybrid R50-ViT-B/16 weights and place them at:
+Use [load_model_for_inference](src/taknet/engine.py#L380) with a trained
+checkpoint for predictions on real images.
 
-```text
-weights/imagenet21k_R50+ViT-B_16.npz
-```
+</details>
 
-The weights are distributed by the original ViT/TransUNet projects and are not included
-in this repository. They can be downloaded with:
+## Training
 
-```bash
-mkdir -p weights
-curl -L \
-  https://storage.googleapis.com/vit_models/imagenet21k/R50+ViT-B_16.npz \
-  -o weights/imagenet21k_R50+ViT-B_16.npz
-```
+### Paired ultrasound data
 
-## Data layout
-
-The paired images and masks must share the same filename:
+Place each aligned image pair and its annotation under the same filename.
 
 ```text
 data/
-  imgs/       # grayscale B-mode images
-  ceus/       # spatially corresponding grayscale CEUS images
-  masks/      # binary carotid-wall masks
+├── imgs/example.png       # B-mode
+├── ceus/example.png       # CEUS
+└── masks/example.png      # Carotid wall
 ```
 
-Images may retain their original resolution; they are resized to 224 x 224 for model
-input, and predictions are restored to the original image size. Mask values are `0` for
-background and `255` for carotid wall. The optional value `128` marks ignored pixels.
+Use grayscale masks with pixel values `0` for background, `255` for the wall
+and `128` for ignored regions. The loader resizes each pair to 224 × 224 and
+applies the same geometric augmentation to both images and the mask.
 
-Prepare the five-fold text files according to [splits/README.md](splits/README.md).
-The data split must be case-disjoint.
+The clinical images and patient assignments remain private. To train on
+your own cohort, follow the [data guide](data/README.md) and prepare
+[patient-disjoint split lists](splits/README.md) for each fold.
 
-## Configuration
+### Backbone initialization
 
-The paper configuration is provided in
-[`configs/experiment.json`](configs/experiment.json). Paths are resolved relative to the
-repository root. If a ruler-scale CSV is available, set `ruler_scale_csv` to its path to
-report HD95, ASSD, and NSD in millimetres. Otherwise, pixel-based
-metrics are still reported and physical metrics (including NSD) are recorded as NaN. The
-scale CSV accepts the columns `relative_path`, `modality`,
-and `px_per_cm`; only `relative_path` (or `file`) and `px_per_cm` are required.
-
-## Training and evaluation
-
-Run one fold:
+Download the ImageNet-21k R50-ViT-B/16 weights to the path used by
+[the reference configuration](configs/experiment.json).
 
 ```bash
+mkdir -p weights
+curl -fL https://storage.googleapis.com/vit_models/imagenet21k/R50+ViT-B_16.npz \
+  -o weights/imagenet21k_R50+ViT-B_16.npz
+```
+
+### Five-fold cross-validation
+
+```bash
+# Train and evaluate one fold
 taknet-train --config configs/experiment.json --folds 1
-```
 
-Run all five folds sequentially:
-
-```bash
+# Train and evaluate all five folds
 taknet-train --config configs/experiment.json
 ```
 
-Evaluate existing checkpoints without retraining:
+For each fold, the training script selects the checkpoint with the highest
+validation Dice, restores foreground probabilities to the original image
+size and thresholds them at 0.5. Checkpoints, masks, logs and scores are
+saved under `outputs/taknet_5fold/`. The [experiment guide](docs/reproducibility.md)
+describes the training schedule, output files and fold aggregation.
+
+## Evaluation
+
+To evaluate trained checkpoints or score masks produced by another model,
+use the corresponding command below.
 
 ```bash
+# Evaluate saved TAK-Net checkpoints
 taknet-train --config configs/experiment.json --evaluate-only
-```
 
-Predicted masks, checkpoints, logs, and metric summaries are written
-under `outputs/taknet_5fold/` by default.
-
-To evaluate externally generated binary masks:
-
-```bash
+# Score external binary masks on the same test split
 taknet-evaluate \
   --gt-dir data \
   --pred-dir path/to/pred_masks \
@@ -151,57 +164,20 @@ taknet-evaluate \
   --run-name external
 ```
 
-## Metrics
+The [evaluation code](src/taknet/metrics.py) reports Dice, IoU, precision,
+recall, HD95, ASSD and normalized surface Dice (NSD). Supply
+[image calibration](data/README.md#splitting-and-calibration) through
+`ruler_scale_csv` in the configuration or `--ruler-csv` in `taknet-evaluate`
+to compute distances in millimetres and NSD at **0.25 mm**, 0.50 mm and
+1.00 mm. See the [metric definitions](docs/reproducibility.md#surface-metrics)
+for contour weighting and treatment of ignored regions.
 
-`taknet-evaluate` reports overlap metrics (Dice, IoU, precision, recall), boundary metrics
-(HD95, ASSD) and the normalized surface Dice (NSD).
+## Acknowledgements and license
 
-NSD follows the contour-length-weighted formulation of Nikolov et al. (2021).
-Contour elements are extracted with the marching-square lookup tables of the official
-[DeepMind surface-distance](https://github.com/deepmind/surface-distance) implementation
-(version 0.1, vendored unmodified under `src/taknet/_vendor/surface_distance/`,
-Apache License 2.0), weighted by their physical contour length, and compared against the
-distance tolerance `tau`. The paper uses `tau = 0.25` mm as the primary tolerance and
-`tau = 0.50`/`1.00` mm as sensitivity analyses; `nsd_values` accepts custom tolerances.
-Contour elements that touch ignored mask pixels (`128`) or their one-pixel halo are
-removed from both the numerator and the denominator, instead of zeroing the mask before
-contour extraction (which would create artificial boundaries). When both contours are
-empty, NSD is 1; when exactly one is empty, it is 0. NSD is defined in millimetres and
-therefore requires the ruler-scale CSV.
+The hybrid backbone and decoder build on
+[TransUNet](https://github.com/Beckschen/TransUNet). The NSD implementation
+uses [DeepMind surface-distance](https://github.com/deepmind/surface-distance)
+with an ignore-aware contour filter in TAK-Net. Both projects are licensed
+under Apache 2.0.
 
-## Development checks
-
-```bash
-ruff check .
-ruff format --check .
-python -m pytest -q --cov --cov-report=term-missing --cov-fail-under=70
-```
-
-CI runs these checks on pull requests and pushes to main. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the review workflow.
-
-## Reproducibility notes
-
-See the [run guide](docs/reproducibility.md) for checkpoint selection,
-split checks, per-fold logs, output layout and aggregation conventions.
-
-
-- The default random seed is 42, with deterministic PyTorch operations enabled when available.
-- B-mode and CEUS share geometric augmentation parameters; intensity augmentation is sampled independently.
-- The supplied configuration records all model, loss, optimization, and five-fold settings used by the main experiment.
-- The clinical dataset is not included because it contains sensitive medical data.
-
-## Acknowledgements
-
-The hybrid ResNetV2-ViT backbone and decoder are adapted from
-[TransUNet](https://github.com/Beckschen/TransUNet), which is distributed under
-the Apache License 2.0. The normalized surface Dice implementation vendors the
-official [DeepMind surface-distance](https://github.com/deepmind/surface-distance)
-library (version 0.1, Apache License 2.0, unmodified). TAK-Net adds the paired
-B-mode/CEUS encoders, DAF, MCE,
-LGD, task-specific training objectives, data pipeline, the ignore-aware NSD contour
-filtering, and evaluation code.
-
-## License
-
-This project is released under the Apache License 2.0.
+[Apache 2.0 license](LICENSE) · [Contributing and tests](CONTRIBUTING.md) · [CI](https://github.com/luren619/TAK-Net/actions/workflows/ci.yml)
