@@ -1,3 +1,5 @@
+"""Aggregate global and per-image metrics across folds."""
+
 from __future__ import annotations
 
 import csv
@@ -8,6 +10,7 @@ import numpy as np
 
 
 def summarize_metric_files(metric_json: list[Path], output_json: Path) -> Path:
+    """Write fold statistics with equal weight for each finite fold value."""
     records = []
     for fold_index, path in enumerate(metric_json, start=1):
         data = json.loads(path.read_text(encoding="utf-8"))

@@ -1,3 +1,5 @@
+"""Score saved binary masks against a held-out reference set."""
+
 from __future__ import annotations
 
 import argparse
@@ -8,6 +10,7 @@ from taknet.evaluation import evaluate_prediction_dir
 
 
 def main() -> None:
+    """Run the command with arguments supplied by the caller."""
     parser = argparse.ArgumentParser(description="Evaluate binary segmentation masks.")
     parser.add_argument("--gt-dir", required=True, type=Path)
     parser.add_argument("--pred-dir", required=True, type=Path)

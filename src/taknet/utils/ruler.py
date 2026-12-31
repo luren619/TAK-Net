@@ -1,3 +1,5 @@
+"""Read image-specific spatial calibration from a ruler CSV file."""
+
 from __future__ import annotations
 
 import csv
@@ -5,6 +7,7 @@ from pathlib import Path
 
 
 def load_ruler_scale(csv_path: str | Path) -> dict[str, float]:
+    """Index positive pixel densities by basename, preferring B-mode rows."""
     path = Path(csv_path)
     scale: dict[str, float] = {}
     preferred: set[str] = set()

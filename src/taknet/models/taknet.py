@@ -1,12 +1,17 @@
+"""TAK-Net fusion, context calibration and localization-guided decoding."""
+
 from __future__ import annotations
 
 import copy
 import logging
+from collections.abc import Mapping
+from typing import TypedDict
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from ml_collections import ConfigDict
 from scipy import ndimage
 from torch.nn.modules.utils import _pair
 
@@ -17,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class DualModalAdaptiveFusion(nn.Module):
+    """Fuse aligned modalities using local and global channel attention."""
+
     def __init__(self, channels: int, reduction: int = 4) -> None:
         super().__init__()
         hidden = max(channels // reduction, 16)
@@ -41,6 +48,7 @@ class DualModalAdaptiveFusion(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
+        """Initialize both projections as identity mappings."""
         nn.init.dirac_(self.bmode_projection.weight)
         nn.init.zeros_(self.bmode_projection.bias)
         nn.init.dirac_(self.ceus_projection.weight)
@@ -49,6 +57,7 @@ class DualModalAdaptiveFusion(nn.Module):
     def forward(
         self, bmode_feat: torch.Tensor, ceus_feat: torch.Tensor
     ) -> torch.Tensor:
+        """Blend two aligned NCHW tensors using complementary weights."""
         bmode = self.bmode_projection(bmode_feat)
         ceus = self.ceus_projection(ceus_feat)
         gate = self.sigmoid(
@@ -58,6 +67,8 @@ class DualModalAdaptiveFusion(nn.Module):
 
 
 class NormalizedResidualMerge(nn.Module):
+    """Combine base and context features using nonnegative level weights."""
+
     def __init__(
         self,
         num_levels: int,
@@ -75,6 +86,7 @@ class NormalizedResidualMerge(nn.Module):
     def forward(
         self, level_idx: int, base: torch.Tensor, residual: torch.Tensor
     ) -> torch.Tensor:
+        """Merge matching tensors at the selected level."""
         weights = F.relu(self.weights[level_idx]).to(
             device=base.device, dtype=base.dtype
         )
@@ -82,6 +94,8 @@ class NormalizedResidualMerge(nn.Module):
 
 
 class FullScaleContextAggregation(nn.Module):
+    """Project, align and concatenate every scale at each target resolution."""
+
     def __init__(self, in_channels: list[int], out_channels: int = 256) -> None:
         super().__init__()
         self.num_levels = len(in_channels)
@@ -113,7 +127,8 @@ class FullScaleContextAggregation(nn.Module):
         )
 
     def forward(self, levels: list[torch.Tensor]) -> list[torch.Tensor]:
-        projected = [proj(feat) for proj, feat in zip(self.proj, levels)]
+        """Return one context tensor matching each input feature shape."""
+        projected = [proj(feat) for proj, feat in zip(self.proj, levels, strict=True)]
         outputs = []
         for idx, target in enumerate(projected):
             size = target.shape[-2:]
@@ -128,6 +143,8 @@ class FullScaleContextAggregation(nn.Module):
 
 
 class LGDLocalizationHead(nn.Module):
+    """Predict one coarse localization logit per decoder location."""
+
     def __init__(self, channels: int) -> None:
         super().__init__()
         hidden = max(channels // 2, 32)
@@ -142,10 +159,13 @@ class LGDLocalizationHead(nn.Module):
         )
 
     def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        """Map an NCHW feature tensor to (N, 1, H, W) logits."""
         return self.head(feat)
 
 
 class LGDFeatureGate(nn.Module):
+    """Modulate decoder context with a detached spatial prior."""
+
     def __init__(self, channels: int, init_gamma: float = 0.0) -> None:
         super().__init__()
         hidden = max(channels // 4, 16)
@@ -165,6 +185,7 @@ class LGDFeatureGate(nn.Module):
     def forward(
         self, feat: torch.Tensor, localization_probability: torch.Tensor
     ) -> torch.Tensor:
+        """Add gated residual context without changing the feature shape."""
         localization = F.interpolate(
             localization_probability.to(device=feat.device, dtype=feat.dtype),
             size=feat.shape[-2:],
@@ -178,6 +199,8 @@ class LGDFeatureGate(nn.Module):
 
 
 class ModalityContextResidualCalibration(nn.Module):
+    """Calibrate each modality using native, max-pooled and average-pooled paths."""
+
     def __init__(
         self, channels: int, init_gamma: float = 0.0, reduction: int = 4
     ) -> None:
@@ -209,6 +232,7 @@ class ModalityContextResidualCalibration(nn.Module):
         self.gamma = nn.Parameter(torch.tensor(float(init_gamma), dtype=torch.float32))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Align the pooled branches and add the calibrated residual."""
         mid = self.mid(x)
         high_in = F.max_pool2d(x, kernel_size=2, stride=2)
         low_in = F.avg_pool2d(x, kernel_size=2, stride=2)
@@ -223,6 +247,7 @@ class ModalityContextResidualCalibration(nn.Module):
 
 
 def parse_feature_levels(value: str, num_levels: int) -> set[int]:
+    """Parse zero-based feature indices ordered from deep to shallow."""
     value = str(value).strip().lower()
     if value in {"all", "*"}:
         return set(range(num_levels))
@@ -236,6 +261,7 @@ def parse_feature_levels(value: str, num_levels: int) -> set[int]:
 
 
 def parse_dilations(value: str) -> list[int]:
+    """Parse comma-separated dilation rates with a default of 1, 2 and 4."""
     dilations = []
     for item in str(value).split(","):
         item = item.strip()
@@ -245,6 +271,8 @@ def parse_dilations(value: str) -> list[int]:
 
 
 class DilatedSpatialResidualCalibration(nn.Module):
+    """Gate spatial features using parallel dilated and pooled context."""
+
     def __init__(
         self,
         channels: int,
@@ -295,6 +323,7 @@ class DilatedSpatialResidualCalibration(nn.Module):
         self.gamma = nn.Parameter(torch.tensor(float(init_gamma), dtype=torch.float32))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Concatenate parallel context paths and gate the residual update."""
         feat = self.pre(x)
         branch_outputs = [branch(feat) for branch in self.branches]
         global_context = self.global_branch(feat).expand(
@@ -306,9 +335,11 @@ class DilatedSpatialResidualCalibration(nn.Module):
 
 
 class DualModalFeatureEncoder(nn.Module):
+    """Encode paired images into tokens and fused decoder skip features."""
+
     def __init__(
         self,
-        config,
+        config: ConfigDict,
         img_size: int,
         mce_residual_init_weight: float = 0.05,
         fpn_channels: int = 256,
@@ -395,11 +426,13 @@ class DualModalFeatureEncoder(nn.Module):
     def collect_levels(
         self, deep: torch.Tensor, features: list[torch.Tensor]
     ) -> list[torch.Tensor]:
+        """Order the deepest feature first, followed by selected skip levels."""
         return [deep] + list(features[: self.n_skip])
 
     def forward(
         self, bmode: torch.Tensor, ceus: torch.Tensor
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """Return patch tokens and skip maps ordered from coarse to fine."""
         bmode_deep, bmode_features = self.bmode_encoder(bmode)
         ceus_deep, ceus_features = self.ceus_encoder(ceus)
         bmode_levels = self.collect_levels(bmode_deep, bmode_features)
@@ -419,12 +452,15 @@ class DualModalFeatureEncoder(nn.Module):
                 bmode_levels,
                 ceus_levels,
                 self.daf_blocks,
+                strict=True,
             )
         ]
         context_residuals = self.mce_context_aggregation(daf_features)
         mce_features = [
             self.mce_residual_merges(idx, base, residual)
-            for idx, (base, residual) in enumerate(zip(daf_features, context_residuals))
+            for idx, (base, residual) in enumerate(
+                zip(daf_features, context_residuals, strict=True)
+            )
         ]
         if self.enable_dsrc:
             mce_features = [
@@ -437,7 +473,9 @@ class DualModalFeatureEncoder(nn.Module):
 
 
 class TransformerEncoder(nn.Module):
-    def __init__(self, config, vis: bool) -> None:
+    """Process patch tokens and optionally collect attention maps."""
+
+    def __init__(self, config: ConfigDict, vis: bool) -> None:
         super().__init__()
         self.vis = vis
         self.layer = nn.ModuleList(
@@ -451,6 +489,7 @@ class TransformerEncoder(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """Return normalized tokens and any requested attention weights."""
         attn_weights = []
         for layer_block in self.layer:
             hidden_states, weights = layer_block(hidden_states)
@@ -460,9 +499,11 @@ class TransformerEncoder(nn.Module):
 
 
 class TAKNetTransformer(nn.Module):
+    """Combine paired image encoding with transformer self-attention."""
+
     def __init__(
         self,
-        config,
+        config: ConfigDict,
         img_size: int,
         vis: bool,
         mce_residual_init_weight: float,
@@ -491,20 +532,33 @@ class TAKNetTransformer(nn.Module):
         )
         self.encoder = TransformerEncoder(config, vis)
 
-    def forward(self, bmode: torch.Tensor, ceus: torch.Tensor):
+    def forward(
+        self, bmode: torch.Tensor, ceus: torch.Tensor
+    ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
+        """Return encoded tokens, attention weights and skip maps."""
         embedding_output, features = self.embeddings(bmode, ceus)
         encoded, attn_weights = self.encoder(embedding_output)
         return encoded, attn_weights, features
 
 
+class TrainingOutput(TypedDict):
+    """Logits consumed by the three supervised objectives."""
+
+    logits: torch.Tensor
+    aux_logits: list[torch.Tensor]
+    locator_logits: list[torch.Tensor]
+
+
 class TAKNet(nn.Module):
+    """Segment the carotid wall from registered B-mode and CEUS images."""
+
     locator_stage_index = 1
     gate_stage_index = 1
     auxiliary_stage_index = 2
 
     def __init__(
         self,
-        config,
+        config: ConfigDict,
         img_size: int = 224,
         vis: bool = False,
         mce_residual_init_weight: float = 0.05,
@@ -559,7 +613,18 @@ class TAKNet(nn.Module):
 
     def forward(
         self, bmode: torch.Tensor, ceus: torch.Tensor, return_aux: bool = False
-    ):
+    ) -> torch.Tensor | TrainingOutput:
+        """Segment paired images at input resolution.
+
+        Args:
+            bmode: Float tensor (N, 3, H, W) in [-1, 1].
+            ceus: Registered CEUS tensor with the same shape and range.
+            return_aux: Include auxiliary and localization logits.
+
+        Returns:
+            Class logits (N, 2, H, W) or a mapping with logits and lists
+            of auxiliary (half size) and localization (quarter size) logits.
+        """
         x, _, features = self.transformer(bmode, ceus)
         batch_size, n_patch, hidden = x.size()
         side = int(np.sqrt(n_patch))
@@ -590,7 +655,8 @@ class TAKNet(nn.Module):
             }
         return logits
 
-    def load_from(self, weights) -> None:
+    def load_from(self, weights: Mapping[str, np.ndarray]) -> None:
+        """Copy pretrained arrays into the matching model parameters."""
         embeddings = self.transformer.embeddings
         with torch.no_grad():
             embeddings.patch_embeddings.weight.copy_(

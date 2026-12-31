@@ -1,3 +1,5 @@
+"""Load paired grayscale ultrasound images and synchronized segmentation masks."""
+
 from __future__ import annotations
 
 import random
@@ -15,6 +17,7 @@ from .config import ExperimentConfig
 
 
 def augmentation_config() -> dict:
+    """Return geometric and intensity augmentation settings used in training."""
     return {
         "hflip_prob": 0.5,
         "affine_prob": 0.8,
@@ -38,6 +41,7 @@ def augmentation_config() -> dict:
 
 
 def read_file_list(path: Path) -> list[str]:
+    """Read non-empty relative sample names in split order."""
     return [
         line.strip()
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -46,15 +50,18 @@ def read_file_list(path: Path) -> list[str]:
 
 
 def resolve_sample_path(dataset_root: Path, modality: str, file_name: str) -> Path:
+    """Locate a sample under its modality directory."""
     return dataset_root / modality / file_name
 
 
 def pil_to_unit_tensor(image: Image.Image) -> torch.Tensor:
+    """Convert a grayscale image to a float32 tensor of shape (1, H, W) in [0, 1]."""
     array = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
     return torch.from_numpy(array).unsqueeze(0)
 
 
 def mask_to_label(mask: Image.Image) -> torch.Tensor:
+    """Map pixels 0, 255 and 128 to int64 labels 0, 1 and 255 (ignore)."""
     array = np.asarray(mask.convert("L"), dtype=np.uint8)
     label = np.zeros(array.shape, dtype=np.int64)
     label[array == 255] = 1
@@ -63,14 +70,17 @@ def mask_to_label(mask: Image.Image) -> torch.Tensor:
 
 
 def normalize_to_minus_one_one(tensor: torch.Tensor) -> torch.Tensor:
+    """Map intensities from [0, 1] to [-1, 1]."""
     return (tensor - 0.5) / 0.5
 
 
 def repeat_rgb(gray_tensor: torch.Tensor) -> torch.Tensor:
+    """Repeat one grayscale channel for the three-channel encoder."""
     return gray_tensor.repeat(3, 1, 1)
 
 
 def apply_intensity_augmentation(image: Image.Image, cfg: dict) -> Image.Image:
+    """Perturb one modality independently of the paired image."""
     if random.random() < float(cfg["intensity_prob"]):
         image = ImageEnhance.Brightness(image).enhance(
             random.uniform(*cfg["brightness_range"])
@@ -108,6 +118,8 @@ def apply_intensity_augmentation(image: Image.Image, cfg: dict) -> Image.Image:
 
 
 class CarotidDualModalDataset(Dataset):
+    """Load paired images as (3, H, W) floats and an (H, W) integer label."""
+
     def __init__(
         self,
         dataset_root: str | Path,
@@ -145,6 +157,7 @@ class CarotidDualModalDataset(Dataset):
         ceus: Image.Image,
         mask: Image.Image,
     ) -> tuple[Image.Image, Image.Image, Image.Image]:
+        """Apply one shared spatial transform with nearest sampling for labels."""
         if not self.augment:
             return bmode, ceus, mask
 
@@ -242,6 +255,7 @@ def make_loader(
     augment: bool,
     shuffle: bool,
 ) -> DataLoader:
+    """Build a seeded loader for one training, validation or test split."""
     dataset = CarotidDualModalDataset(
         dataset_root=cfg.dataset_root,
         file_list=file_list,
@@ -267,6 +281,7 @@ def make_loader(
 
 
 def tensor_to_device(batch: dict, device: torch.device) -> dict:
+    """Move tensors to the target device and preserve non-tensor metadata."""
     return {
         key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
         for key, value in batch.items()

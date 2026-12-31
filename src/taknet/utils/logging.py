@@ -1,3 +1,5 @@
+"""Run logging, random seeds and evaluation completion checks."""
+
 from __future__ import annotations
 
 import json
@@ -12,6 +14,7 @@ import torch
 
 
 def setup_logger(log_path: Path) -> logging.Logger:
+    """Send timestamped run messages to standard output and a log file."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(str(log_path))
     logger.handlers.clear()
@@ -29,6 +32,7 @@ def setup_logger(log_path: Path) -> logging.Logger:
 
 
 def seed_everything(seed: int, deterministic: bool = True) -> None:
+    """Seed Python, NumPy and PyTorch and request deterministic kernels."""
     seed = int(seed)
     os.environ["PYTHONHASHSEED"] = str(seed)
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -44,6 +48,7 @@ def seed_everything(seed: int, deterministic: bool = True) -> None:
 
 
 def write_json(path: Path, data: dict) -> None:
+    """Write a formatted UTF-8 JSON record under its parent directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -51,12 +56,14 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def expected_count(file_list: Path) -> int:
+    """Count nonblank entries in a split manifest."""
     return sum(
         1 for line in file_list.read_text(encoding="utf-8").splitlines() if line.strip()
     )
 
 
 def metric_complete(metric_path: Path, file_list: Path) -> bool:
+    """Check the stored image count and presence of global Dice."""
     if not metric_path.is_file():
         return False
     try:

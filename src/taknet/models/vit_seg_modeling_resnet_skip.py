@@ -1,19 +1,27 @@
+"""ResNetV2 with multiscale skip outputs adapted from TransUNet."""
+
 from collections import OrderedDict
+from collections.abc import Mapping
 from os.path import join as pjoin
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 
-def np2th(weights, conv=False):
+def np2th(weights: np.ndarray, conv: bool = False) -> torch.Tensor:
+    """Convert a NumPy array to a tensor, transposing HWIO kernels to OIHW."""
     if conv:
         weights = weights.transpose([3, 2, 0, 1])
     return torch.from_numpy(weights)
 
 
 class StdConv2d(nn.Conv2d):
-    def forward(self, x):
+    """Standardize each output kernel before convolution."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Convolve an NCHW tensor with standardized kernels."""
         w = self.weight
         v, m = torch.var_mean(w, dim=[1, 2, 3], keepdim=True, unbiased=False)
         w = (w - m) / torch.sqrt(v + 1e-5)
@@ -22,18 +30,30 @@ class StdConv2d(nn.Conv2d):
         )
 
 
-def conv3x3(cin, cout, stride=1, groups=1, bias=False):
+def conv3x3(
+    cin: int, cout: int, stride: int = 1, groups: int = 1, bias: bool = False
+) -> StdConv2d:
+    """Build a padded three-by-three weight-standardized convolution."""
     return StdConv2d(
         cin, cout, kernel_size=3, stride=stride, padding=1, bias=bias, groups=groups
     )
 
 
-def conv1x1(cin, cout, stride=1, bias=False):
+def conv1x1(cin: int, cout: int, stride: int = 1, bias: bool = False) -> StdConv2d:
+    """Build a pointwise weight-standardized projection."""
     return StdConv2d(cin, cout, kernel_size=1, stride=stride, padding=0, bias=bias)
 
 
 class PreActBottleneck(nn.Module):
-    def __init__(self, cin, cout=None, cmid=None, stride=1):
+    """Apply a residual bottleneck with optional projection."""
+
+    def __init__(
+        self,
+        cin: int,
+        cout: int | None = None,
+        cmid: int | None = None,
+        stride: int = 1,
+    ) -> None:
         super().__init__()
         cout = cout or cin
         cmid = cmid or cout // 4
@@ -50,8 +70,8 @@ class PreActBottleneck(nn.Module):
             self.downsample = conv1x1(cin, cout, stride, bias=False)
             self.gn_proj = nn.GroupNorm(cout, cout)
 
-    def forward(self, x):
-
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Combine a bottleneck update with the projected residual."""
         residual = x
         if hasattr(self, "downsample"):
             residual = self.downsample(x)
@@ -64,7 +84,10 @@ class PreActBottleneck(nn.Module):
         y = self.relu(residual + y)
         return y
 
-    def load_from(self, weights, n_block, n_unit):
+    def load_from(
+        self, weights: Mapping[str, np.ndarray], n_block: str, n_unit: str
+    ) -> None:
+        """Copy pretrained arrays into the matching model parameters."""
         conv1_weight = np2th(weights[pjoin(n_block, n_unit, "conv1/kernel")], conv=True)
         conv2_weight = np2th(weights[pjoin(n_block, n_unit, "conv2/kernel")], conv=True)
         conv3_weight = np2th(weights[pjoin(n_block, n_unit, "conv3/kernel")], conv=True)
@@ -104,7 +127,9 @@ class PreActBottleneck(nn.Module):
 
 
 class ResNetV2(nn.Module):
-    def __init__(self, block_units, width_factor):
+    """Extract deep features and three progressively finer skip maps."""
+
+    def __init__(self, block_units: tuple[int, int, int], width_factor: float) -> None:
         super().__init__()
         width = int(64 * width_factor)
         self.width = width
@@ -213,7 +238,8 @@ class ResNetV2(nn.Module):
             )
         )
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """Return the final feature map and intermediate decoder skips."""
         features = []
         b, c, in_size, _ = x.size()
         x = self.root(x)
@@ -224,7 +250,8 @@ class ResNetV2(nn.Module):
             right_size = int(in_size / 4 / (i + 1))
             if x.size()[2] != right_size:
                 pad = right_size - x.size()[2]
-                assert pad < 3 and pad > 0, f"x {x.size()} should {right_size}"
+                if not 0 < pad < 3:
+                    raise ValueError(f"Cannot align {x.shape} to size {right_size}")
                 feat = torch.zeros(
                     (b, x.size()[1], right_size, right_size), device=x.device
                 )

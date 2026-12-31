@@ -1,3 +1,5 @@
+"""Train TAK-Net and evaluate the best validation checkpoint per fold."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,6 +12,7 @@ from taknet.utils.summary import summarize_metric_files
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse fold selection, output paths and execution options."""
     parser = argparse.ArgumentParser(description="Train and evaluate TAK-Net.")
     parser.add_argument("--config", type=Path, default=Path("configs/experiment.json"))
     parser.add_argument("--folds", type=int, nargs="+", default=None)
@@ -21,6 +24,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """Run the command with arguments supplied by the caller."""
     args = parse_args()
     cfg = ExperimentConfig.from_json(args.config)
     updates = {}

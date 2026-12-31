@@ -1,3 +1,5 @@
+"""Segmentation and localization objectives with explicit ignore masks."""
+
 from __future__ import annotations
 
 import torch
@@ -7,12 +9,14 @@ IGNORE_INDEX = 255
 
 
 def valid_label_mask(label: torch.Tensor) -> torch.Tensor:
+    """Select supervised pixels in an integer label tensor."""
     return label != IGNORE_INDEX
 
 
 def masked_dice_loss(
     logits: torch.Tensor, label: torch.Tensor, num_classes: int
 ) -> torch.Tensor:
+    """Average soft Dice loss over classes using only supervised pixels."""
     valid = valid_label_mask(label)
     if not valid.any():
         return logits.sum() * 0.0
@@ -36,6 +40,10 @@ def masked_dice_loss(
 def segmentation_loss(
     logits: torch.Tensor, label: torch.Tensor, num_classes: int
 ) -> torch.Tensor:
+    """Combine cross-entropy and Dice for (N, C, H, W) logits and (N, H, W) labels."""
+    # A mean over zero supervised pixels would yield NaN in cross-entropy.
+    if not valid_label_mask(label).any():
+        return logits.sum() * 0.0
     ce = F.cross_entropy(logits, label.long(), ignore_index=IGNORE_INDEX)
     return 0.5 * ce + 0.5 * masked_dice_loss(logits, label, num_classes)
 
@@ -46,6 +54,7 @@ def foreground_tversky_loss(
     alpha: float,
     beta: float,
 ) -> torch.Tensor:
+    """Weight false positives by alpha and false negatives by beta."""
     valid = valid_label_mask(label)
     if not valid.any():
         return logits.sum() * 0.0
@@ -66,6 +75,7 @@ def binary_dice_loss_from_logits(
     target: torch.Tensor,
     valid: torch.Tensor | None = None,
 ) -> torch.Tensor:
+    """Compute batch-mean binary Dice loss with optional pixel masking."""
     prob = torch.sigmoid(logits.float())
     target = target.float()
     if valid is not None:
@@ -81,6 +91,7 @@ def binary_dice_loss_from_logits(
 def lgd_auxiliary_loss(
     aux_logits: list[torch.Tensor], label: torch.Tensor
 ) -> torch.Tensor:
+    """Supervise auxiliary logits using nearest-neighbour foreground targets."""
     if not aux_logits:
         return torch.zeros((), device=label.device)
     valid = valid_label_mask(label)[:, None].float()
@@ -99,6 +110,7 @@ def lgd_auxiliary_loss(
 
 
 def dilate_binary_mask(mask: torch.Tensor, radius: int) -> torch.Tensor:
+    """Dilate a binary NCHW tensor with a square max-pooling window."""
     radius = max(0, int(radius))
     if radius <= 0:
         return mask
@@ -113,6 +125,7 @@ def lgd_localization_loss(
     label: torch.Tensor,
     dilate_radius: int,
 ) -> torch.Tensor:
+    """Supervise locator logits with bilinearly resized dilated targets."""
     if not locator_logits:
         return torch.zeros((), device=label.device)
 

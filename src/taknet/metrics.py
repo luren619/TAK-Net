@@ -1,3 +1,5 @@
+"""Pixel overlap and physical surface metrics for binary 2-D masks."""
+
 from __future__ import annotations
 
 import math
@@ -15,6 +17,7 @@ from ._vendor.surface_distance import metrics as _surface_metrics
 
 
 def surface(mask: np.ndarray) -> np.ndarray:
+    """Extract the inner boundary of a boolean 2-D mask."""
     if not mask.any():
         return np.zeros_like(mask, dtype=bool)
     return mask ^ binary_erosion(mask)
@@ -91,7 +94,7 @@ def _surface_distances_with_coordinates(
     mask_pred: np.ndarray,
     spacing_mm: tuple[float, float],
 ) -> dict[str, np.ndarray]:
-    """Reproduce the official ``compute_surface_distances`` and retain contour coordinates.
+    """Compute surface distances while retaining contour coordinates.
 
     The distance and contour-length calculations follow the vendored DeepMind
     ``surface-distance`` 0.1 implementation. ``coords_*`` are the coordinates of
@@ -311,6 +314,7 @@ MM_KEYS = [
 def to_mm_metrics(
     px_result: dict[str, float], px_per_cm: float | None
 ) -> dict[str, float]:
+    """Convert pixel distances to millimetres when calibration is available."""
     if not px_per_cm or float(px_per_cm) <= 0:
         return {"px_per_cm": float("nan"), **{key: float("nan") for key in MM_KEYS}}
     mm = 10.0 / float(px_per_cm)
@@ -327,6 +331,7 @@ def compute_binary_metrics(
     valid: np.ndarray | None = None,
     px_per_cm: float | None = None,
 ) -> dict[str, float]:
+    """Score aligned 2-D masks on valid pixels with optional physical calibration."""
     pred = pred.astype(bool)
     gt = gt.astype(bool)
     valid = np.ones_like(gt, dtype=bool) if valid is None else valid.astype(bool)
@@ -367,6 +372,7 @@ def compute_binary_metrics(
 
 
 def mean_std(values: list[float]) -> dict[str, float]:
+    """Summarize finite observations using the sample standard deviation."""
     array = np.asarray(values, dtype=float)
     array = array[np.isfinite(array)]
     if array.size == 0:

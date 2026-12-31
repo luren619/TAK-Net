@@ -1,7 +1,10 @@
+"""ViT settings adapted from TransUNet for the paired segmentation model."""
+
 import ml_collections
 
 
-def get_b16_config():
+def get_b16_config() -> ml_collections.ConfigDict:
+    """Return ViT-B/16 defaults for segmentation."""
     config = ml_collections.ConfigDict()
     config.patches = ml_collections.ConfigDict({"size": (16, 16)})
     config.hidden_size = 768
@@ -17,7 +20,8 @@ def get_b16_config():
     return config
 
 
-def get_r50_b16_config():
+def get_r50_b16_config() -> ml_collections.ConfigDict:
+    """Configure the hybrid ResNetV2 and ViT-B/16 encoder."""
     config = get_b16_config()
     config.patches.grid = (16, 16)
     config.resnet = ml_collections.ConfigDict()

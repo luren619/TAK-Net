@@ -1,3 +1,5 @@
+"""Construct the hybrid backbone and optionally load ImageNet weights."""
+
 from __future__ import annotations
 
 import copy
@@ -5,13 +7,15 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from ml_collections import ConfigDict
 
 from .config import ExperimentConfig
 from .models import TAKNet
 from .models.vit_seg_modeling import CONFIGS as VIT_CONFIGS
 
 
-def build_vit_config(cfg: ExperimentConfig):
+def build_vit_config(cfg: ExperimentConfig) -> ConfigDict:
+    """Customize an independent copy of the chosen backbone settings."""
     vit_config = copy.deepcopy(VIT_CONFIGS[cfg.vit_name])
     vit_config.n_classes = cfg.num_classes
     vit_config.n_skip = cfg.n_skip
@@ -28,6 +32,10 @@ def build_model(
     device: torch.device,
     load_pretrained: bool = True,
 ) -> TAKNet:
+    """Build TAK-Net on the requested device and optionally load pretrained weights."""
+    pretrained_path = Path(cfg.pretrained_path)
+    if load_pretrained and not pretrained_path.is_file():
+        raise FileNotFoundError(f"Pretrained ViT weights not found: {pretrained_path}")
     vit_config = build_vit_config(cfg)
     model = TAKNet(
         vit_config,
@@ -46,9 +54,7 @@ def build_model(
         dsrc_dilations=cfg.dsrc_dilations,
         dsrc_reduction=cfg.dsrc_reduction,
     )
-    pretrained_path = Path(cfg.pretrained_path)
-    if load_pretrained and not pretrained_path.is_file():
-        raise FileNotFoundError(f"Pretrained ViT weights not found: {pretrained_path}")
-    if load_pretrained and pretrained_path.is_file():
-        model.load_from(np.load(pretrained_path))
+    if load_pretrained:
+        with np.load(pretrained_path) as weights:
+            model.load_from(weights)
     return model.to(device)
