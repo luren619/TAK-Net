@@ -24,7 +24,13 @@ def main() -> None:
         run_name=args.run_name,
         ruler_csv=args.ruler_csv,
     )
-    print(json.dumps(json.loads(output_json.read_text(encoding="utf-8")), ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            json.loads(output_json.read_text(encoding="utf-8")),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

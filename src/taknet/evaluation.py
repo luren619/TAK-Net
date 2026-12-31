@@ -42,7 +42,9 @@ def evaluate_prediction_dir(
     ruler_csv: str | Path | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    scale = load_ruler_scale(ruler_csv) if ruler_csv and Path(ruler_csv).is_file() else {}
+    scale = (
+        load_ruler_scale(ruler_csv) if ruler_csv and Path(ruler_csv).is_file() else {}
+    )
     rows = []
     global_counts = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     n_calibrated = 0
@@ -99,5 +101,7 @@ def evaluate_prediction_dir(
         "files": {"per_image_metrics_csv": str(per_image_csv)},
     }
     output_json = output_dir / f"{run_name}_metrics.json"
-    output_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output_json.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     return output_json

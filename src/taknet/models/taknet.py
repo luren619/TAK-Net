@@ -13,7 +13,6 @@ from torch.nn.modules.utils import _pair
 from .vit_seg_modeling import Block, DecoderCup, SegmentationHead, np2th
 from .vit_seg_modeling_resnet_skip import ResNetV2
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -47,10 +46,14 @@ class DualModalAdaptiveFusion(nn.Module):
         nn.init.dirac_(self.ceus_projection.weight)
         nn.init.zeros_(self.ceus_projection.bias)
 
-    def forward(self, bmode_feat: torch.Tensor, ceus_feat: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, bmode_feat: torch.Tensor, ceus_feat: torch.Tensor
+    ) -> torch.Tensor:
         bmode = self.bmode_projection(bmode_feat)
         ceus = self.ceus_projection(ceus_feat)
-        gate = self.sigmoid(self.local_att(bmode + ceus) + self.global_att(bmode + ceus))
+        gate = self.sigmoid(
+            self.local_att(bmode + ceus) + self.global_att(bmode + ceus)
+        )
         return 2.0 * bmode * gate + 2.0 * ceus * (1.0 - gate)
 
 
@@ -63,13 +66,18 @@ class NormalizedResidualMerge(nn.Module):
     ) -> None:
         super().__init__()
         init = torch.tensor(
-            [[1.0, float(init_context_weight)] for _ in range(num_levels)], dtype=torch.float32
+            [[1.0, float(init_context_weight)] for _ in range(num_levels)],
+            dtype=torch.float32,
         )
         self.weights = nn.Parameter(init)
         self.eps = float(eps)
 
-    def forward(self, level_idx: int, base: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
-        weights = F.relu(self.weights[level_idx]).to(device=base.device, dtype=base.dtype)
+    def forward(
+        self, level_idx: int, base: torch.Tensor, residual: torch.Tensor
+    ) -> torch.Tensor:
+        weights = F.relu(self.weights[level_idx]).to(
+            device=base.device, dtype=base.dtype
+        )
         return (weights[0] * base + weights[1] * residual) / (weights.sum() + self.eps)
 
 
@@ -90,7 +98,12 @@ class FullScaleContextAggregation(nn.Module):
         self.fuse = nn.ModuleList(
             [
                 nn.Sequential(
-                    nn.Conv2d(out_channels * self.num_levels, out_channels, kernel_size=3, padding=1),
+                    nn.Conv2d(
+                        out_channels * self.num_levels,
+                        out_channels,
+                        kernel_size=3,
+                        padding=1,
+                    ),
                     nn.GroupNorm(1, out_channels),
                     nn.GELU(),
                     nn.Conv2d(out_channels, channels, kernel_size=1),
@@ -149,7 +162,9 @@ class LGDFeatureGate(nn.Module):
         )
         self.gamma = nn.Parameter(torch.tensor(float(init_gamma), dtype=torch.float32))
 
-    def forward(self, feat: torch.Tensor, localization_probability: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, feat: torch.Tensor, localization_probability: torch.Tensor
+    ) -> torch.Tensor:
         localization = F.interpolate(
             localization_probability.to(device=feat.device, dtype=feat.dtype),
             size=feat.shape[-2:],
@@ -163,7 +178,9 @@ class LGDFeatureGate(nn.Module):
 
 
 class ModalityContextResidualCalibration(nn.Module):
-    def __init__(self, channels: int, init_gamma: float = 0.0, reduction: int = 4) -> None:
+    def __init__(
+        self, channels: int, init_gamma: float = 0.0, reduction: int = 4
+    ) -> None:
         super().__init__()
         hidden = max(channels // reduction, 16)
         self.mid = nn.Sequential(
@@ -195,8 +212,12 @@ class ModalityContextResidualCalibration(nn.Module):
         mid = self.mid(x)
         high_in = F.max_pool2d(x, kernel_size=2, stride=2)
         low_in = F.avg_pool2d(x, kernel_size=2, stride=2)
-        high = F.interpolate(self.high(high_in), size=x.shape[-2:], mode="bilinear", align_corners=False)
-        low = F.interpolate(self.low(low_in), size=x.shape[-2:], mode="bilinear", align_corners=False)
+        high = F.interpolate(
+            self.high(high_in), size=x.shape[-2:], mode="bilinear", align_corners=False
+        )
+        low = F.interpolate(
+            self.low(low_in), size=x.shape[-2:], mode="bilinear", align_corners=False
+        )
         residual = self.mix(mid + high + low)
         return x + self.gamma.to(device=x.device, dtype=x.dtype) * residual
 
@@ -242,7 +263,13 @@ class DilatedSpatialResidualCalibration(nn.Module):
         self.branches = nn.ModuleList(
             [
                 nn.Sequential(
-                    nn.Conv2d(channels, hidden, kernel_size=3, padding=dilation, dilation=dilation),
+                    nn.Conv2d(
+                        channels,
+                        hidden,
+                        kernel_size=3,
+                        padding=dilation,
+                        dilation=dilation,
+                    ),
                     nn.GroupNorm(1, hidden),
                     nn.GELU(),
                 )
@@ -270,7 +297,9 @@ class DilatedSpatialResidualCalibration(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         feat = self.pre(x)
         branch_outputs = [branch(feat) for branch in self.branches]
-        global_context = self.global_branch(feat).expand(-1, -1, x.shape[-2], x.shape[-1])
+        global_context = self.global_branch(feat).expand(
+            -1, -1, x.shape[-2], x.shape[-1]
+        )
         gate = self.attention(torch.cat(branch_outputs + [global_context], dim=1))
         residual = self.mix(feat * gate)
         return x + self.gamma.to(device=x.device, dtype=x.dtype) * residual
@@ -301,7 +330,9 @@ class DualModalFeatureEncoder(nn.Module):
             img_size_pair[1] // 16 // grid_size[1],
         )
         patch_size_real = (patch_size[0] * 16, patch_size[1] * 16)
-        n_patches = (img_size_pair[0] // patch_size_real[0]) * (img_size_pair[1] // patch_size_real[1])
+        n_patches = (img_size_pair[0] // patch_size_real[0]) * (
+            img_size_pair[1] // patch_size_real[1]
+        )
 
         self.bmode_encoder = ResNetV2(
             block_units=config.resnet.num_layers,
@@ -314,14 +345,22 @@ class DualModalFeatureEncoder(nn.Module):
         deep_channels = self.bmode_encoder.width * 16
         level_channels = [deep_channels] + list(config.skip_channels[: self.n_skip])
 
-        self.daf_blocks = nn.ModuleList([DualModalAdaptiveFusion(ch) for ch in level_channels])
+        self.daf_blocks = nn.ModuleList(
+            [DualModalAdaptiveFusion(ch) for ch in level_channels]
+        )
         self.enable_mcrc = bool(enable_mcrc)
         self.mcrc_levels = parse_feature_levels(mcrc_levels, len(level_channels))
         self.bmode_mcrc_blocks = nn.ModuleList(
-            [ModalityContextResidualCalibration(ch, init_gamma=mcrc_gamma) for ch in level_channels]
+            [
+                ModalityContextResidualCalibration(ch, init_gamma=mcrc_gamma)
+                for ch in level_channels
+            ]
         )
         self.ceus_mcrc_blocks = nn.ModuleList(
-            [ModalityContextResidualCalibration(ch, init_gamma=mcrc_gamma) for ch in level_channels]
+            [
+                ModalityContextResidualCalibration(ch, init_gamma=mcrc_gamma)
+                for ch in level_channels
+            ]
         )
         self.enable_dsrc = bool(enable_dsrc)
         self.dsrc_levels = parse_feature_levels(dsrc_levels, len(level_channels))
@@ -348,13 +387,19 @@ class DualModalFeatureEncoder(nn.Module):
             kernel_size=patch_size,
             stride=patch_size,
         )
-        self.position_embeddings = nn.Parameter(torch.zeros(1, n_patches, config.hidden_size))
+        self.position_embeddings = nn.Parameter(
+            torch.zeros(1, n_patches, config.hidden_size)
+        )
         self.dropout = nn.Dropout(config.transformer["dropout_rate"])
 
-    def collect_levels(self, deep: torch.Tensor, features: list[torch.Tensor]) -> list[torch.Tensor]:
+    def collect_levels(
+        self, deep: torch.Tensor, features: list[torch.Tensor]
+    ) -> list[torch.Tensor]:
         return [deep] + list(features[: self.n_skip])
 
-    def forward(self, bmode: torch.Tensor, ceus: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    def forward(
+        self, bmode: torch.Tensor, ceus: torch.Tensor
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         bmode_deep, bmode_features = self.bmode_encoder(bmode)
         ceus_deep, ceus_features = self.ceus_encoder(ceus)
         bmode_levels = self.collect_levels(bmode_deep, bmode_features)
@@ -395,10 +440,17 @@ class TransformerEncoder(nn.Module):
     def __init__(self, config, vis: bool) -> None:
         super().__init__()
         self.vis = vis
-        self.layer = nn.ModuleList([copy.deepcopy(Block(config, vis)) for _ in range(config.transformer["num_layers"])])
+        self.layer = nn.ModuleList(
+            [
+                copy.deepcopy(Block(config, vis))
+                for _ in range(config.transformer["num_layers"])
+            ]
+        )
         self.encoder_norm = nn.LayerNorm(config.hidden_size, eps=1e-6)
 
-    def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    def forward(
+        self, hidden_states: torch.Tensor
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         attn_weights = []
         for layer_block in self.layer:
             hidden_states, weights = layer_block(hidden_states)
@@ -494,7 +546,9 @@ class TAKNet(nn.Module):
             out_channels=config["n_classes"],
             kernel_size=3,
         )
-        self.locator_head = LGDLocalizationHead(config["decoder_channels"][self.locator_stage_index])
+        self.locator_head = LGDLocalizationHead(
+            config["decoder_channels"][self.locator_stage_index]
+        )
         self.locator_gate = LGDFeatureGate(
             config["decoder_channels"][self.gate_stage_index],
             init_gamma=lgd_gate_gamma,
@@ -503,7 +557,9 @@ class TAKNet(nn.Module):
             config["decoder_channels"][self.auxiliary_stage_index], 1, kernel_size=1
         )
 
-    def forward(self, bmode: torch.Tensor, ceus: torch.Tensor, return_aux: bool = False):
+    def forward(
+        self, bmode: torch.Tensor, ceus: torch.Tensor, return_aux: bool = False
+    ):
         x, _, features = self.transformer(bmode, ceus)
         batch_size, n_patch, hidden = x.size()
         side = int(np.sqrt(n_patch))
@@ -518,7 +574,9 @@ class TAKNet(nn.Module):
             if idx == self.locator_stage_index and self.enable_locator_head:
                 locator_logits = self.locator_head(x)
                 if self.enable_locator_gate:
-                    localization_probability = torch.sigmoid(locator_logits.float()).to(dtype=x.dtype).detach()
+                    localization_probability = (
+                        torch.sigmoid(locator_logits.float()).to(dtype=x.dtype).detach()
+                    )
                     x = self.locator_gate(x, localization_probability)
             if idx == self.auxiliary_stage_index and self.enable_aux_head:
                 auxiliary_logits.append(self.auxiliary_head(x))
@@ -535,7 +593,9 @@ class TAKNet(nn.Module):
     def load_from(self, weights) -> None:
         embeddings = self.transformer.embeddings
         with torch.no_grad():
-            embeddings.patch_embeddings.weight.copy_(np2th(weights["embedding/kernel"], conv=True))
+            embeddings.patch_embeddings.weight.copy_(
+                np2th(weights["embedding/kernel"], conv=True)
+            )
             embeddings.patch_embeddings.bias.copy_(np2th(weights["embedding/bias"]))
 
             posemb = np2th(weights["Transformer/posembed_input/pos_embedding"])
@@ -545,17 +605,29 @@ class TAKNet(nn.Module):
             elif posemb.size(1) - 1 == posemb_new.size(1):
                 embeddings.position_embeddings.copy_(posemb[:, 1:])
             else:
-                logger.info("load_pretrained: resized position embedding %s to %s", posemb.size(), posemb_new.size())
+                logger.info(
+                    "load_pretrained: resized position embedding %s to %s",
+                    posemb.size(),
+                    posemb_new.size(),
+                )
                 ntok_new = posemb_new.size(1)
                 posemb_grid = posemb[0, 1:]
                 gs_old = int(np.sqrt(len(posemb_grid)))
                 gs_new = int(np.sqrt(ntok_new))
                 posemb_grid = posemb_grid.reshape(gs_old, gs_old, -1)
-                posemb_grid = ndimage.zoom(posemb_grid, (gs_new / gs_old, gs_new / gs_old, 1), order=1)
-                embeddings.position_embeddings.copy_(np2th(posemb_grid.reshape(1, gs_new * gs_new, -1)))
+                posemb_grid = ndimage.zoom(
+                    posemb_grid, (gs_new / gs_old, gs_new / gs_old, 1), order=1
+                )
+                embeddings.position_embeddings.copy_(
+                    np2th(posemb_grid.reshape(1, gs_new * gs_new, -1))
+                )
 
-            self.transformer.encoder.encoder_norm.weight.copy_(np2th(weights["Transformer/encoder_norm/scale"]))
-            self.transformer.encoder.encoder_norm.bias.copy_(np2th(weights["Transformer/encoder_norm/bias"]))
+            self.transformer.encoder.encoder_norm.weight.copy_(
+                np2th(weights["Transformer/encoder_norm/scale"])
+            )
+            self.transformer.encoder.encoder_norm.bias.copy_(
+                np2th(weights["Transformer/encoder_norm/bias"])
+            )
 
             for _, block in self.transformer.encoder.named_children():
                 if isinstance(block, nn.ModuleList):
@@ -563,7 +635,9 @@ class TAKNet(nn.Module):
                         unit.load_from(weights, n_block=unit_name)
 
             for encoder in (embeddings.bmode_encoder, embeddings.ceus_encoder):
-                encoder.root.conv.weight.copy_(np2th(weights["conv_root/kernel"], conv=True))
+                encoder.root.conv.weight.copy_(
+                    np2th(weights["conv_root/kernel"], conv=True)
+                )
                 encoder.root.gn.weight.copy_(np2th(weights["gn_root/scale"]).view(-1))
                 encoder.root.gn.bias.copy_(np2th(weights["gn_root/bias"]).view(-1))
                 for block_name, block in encoder.body.named_children():

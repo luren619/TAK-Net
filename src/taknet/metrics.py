@@ -3,7 +3,12 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_erosion, correlate, distance_transform_edt
+from scipy.ndimage import (
+    binary_dilation,
+    binary_erosion,
+    correlate,
+    distance_transform_edt,
+)
 
 from ._vendor.surface_distance import lookup_tables as _lookup_tables
 from ._vendor.surface_distance import metrics as _surface_metrics
@@ -54,7 +59,9 @@ def boundary_metrics(
     pred_to_gt = distance_transform_edt(~gt_surface)[pred_surface]
     gt_to_pred = distance_transform_edt(~pred_surface)[gt_surface]
     distances = np.concatenate([pred_to_gt, gt_to_pred])
-    return float(np.percentile(distances, 95)), float((pred_to_gt.mean() + gt_to_pred.mean()) / 2.0)
+    return float(np.percentile(distances, 95)), float(
+        (pred_to_gt.mean() + gt_to_pred.mean()) / 2.0
+    )
 
 
 DEFAULT_NSD_TAUS_MM = (0.25, 0.50, 1.00)
@@ -95,7 +102,9 @@ def _surface_distances_with_coordinates(
     mask_gt = np.ascontiguousarray(mask_gt, dtype=bool)
     mask_pred = np.ascontiguousarray(mask_pred, dtype=bool)
     if mask_gt.ndim != 2 or mask_pred.ndim != 2 or mask_gt.shape != mask_pred.shape:
-        raise ValueError(f"Expected equal 2-D masks, got {mask_gt.shape} and {mask_pred.shape}")
+        raise ValueError(
+            f"Expected equal 2-D masks, got {mask_gt.shape} and {mask_pred.shape}"
+        )
 
     bbox_min, bbox_max = _surface_metrics._compute_bounding_box(mask_gt | mask_pred)
     if bbox_min is None:
@@ -112,10 +121,14 @@ def _surface_distances_with_coordinates(
         }
 
     cropmask_gt = _surface_metrics._crop_to_bounding_box(mask_gt, bbox_min, bbox_max)
-    cropmask_pred = _surface_metrics._crop_to_bounding_box(mask_pred, bbox_min, bbox_max)
+    cropmask_pred = _surface_metrics._crop_to_bounding_box(
+        mask_pred, bbox_min, bbox_max
+    )
     kernel = _lookup_tables.ENCODE_NEIGHBOURHOOD_2D_KERNEL
     code_gt = correlate(cropmask_gt.astype(np.uint8), kernel, mode="constant", cval=0)
-    code_pred = correlate(cropmask_pred.astype(np.uint8), kernel, mode="constant", cval=0)
+    code_pred = correlate(
+        cropmask_pred.astype(np.uint8), kernel, mode="constant", cval=0
+    )
     borders_gt = (code_gt != 0) & (code_gt != 15)
     borders_pred = (code_pred != 0) & (code_pred != 15)
 
@@ -128,7 +141,9 @@ def _surface_distances_with_coordinates(
     else:
         distmap_pred = np.inf * np.ones(borders_pred.shape, dtype=float)
 
-    length_table = _lookup_tables.create_table_neighbour_code_to_contour_length(spacing_mm)
+    length_table = _lookup_tables.create_table_neighbour_code_to_contour_length(
+        spacing_mm
+    )
     length_map_gt = length_table[code_gt]
     length_map_pred = length_table[code_pred]
     distances_gt_to_pred = distmap_pred[borders_gt]
@@ -144,12 +159,16 @@ def _surface_distances_with_coordinates(
     if distances_gt_to_pred.size:
         order = np.lexsort((lengths_gt, distances_gt_to_pred))
         distances_gt_to_pred, lengths_gt, coords_gt = (
-            distances_gt_to_pred[order], lengths_gt[order], coords_gt[order]
+            distances_gt_to_pred[order],
+            lengths_gt[order],
+            coords_gt[order],
         )
     if distances_pred_to_gt.size:
         order = np.lexsort((lengths_pred, distances_pred_to_gt))
         distances_pred_to_gt, lengths_pred, coords_pred = (
-            distances_pred_to_gt[order], lengths_pred[order], coords_pred[order]
+            distances_pred_to_gt[order],
+            lengths_pred[order],
+            coords_pred[order],
         )
 
     return {
@@ -277,7 +296,9 @@ def nsd_values(
     for tau in taus_mm:
         overlap_gt = float(lengths_gt[distances_gt <= tau].sum())
         overlap_pred = float(lengths_pred[distances_pred <= tau].sum())
-        result[f"nsd_{tau:.2f}mm"] = (overlap_gt + overlap_pred) / (total_gt + total_pred)
+        result[f"nsd_{tau:.2f}mm"] = (overlap_gt + overlap_pred) / (
+            total_gt + total_pred
+        )
     return result
 
 
@@ -287,7 +308,9 @@ MM_KEYS = [
 ]
 
 
-def to_mm_metrics(px_result: dict[str, float], px_per_cm: float | None) -> dict[str, float]:
+def to_mm_metrics(
+    px_result: dict[str, float], px_per_cm: float | None
+) -> dict[str, float]:
     if not px_per_cm or float(px_per_cm) <= 0:
         return {"px_per_cm": float("nan"), **{key: float("nan") for key in MM_KEYS}}
     mm = 10.0 / float(px_per_cm)
@@ -312,7 +335,9 @@ def compute_binary_metrics(
     tp = int(np.logical_and(pred_valid, gt_valid).sum())
     fp = int(np.logical_and(pred_valid, np.logical_and(~gt, valid)).sum())
     fn = int(np.logical_and(np.logical_and(~pred, valid), gt_valid).sum())
-    tn = int(np.logical_and(np.logical_and(~pred, valid), np.logical_and(~gt, valid)).sum())
+    tn = int(
+        np.logical_and(np.logical_and(~pred, valid), np.logical_and(~gt, valid)).sum()
+    )
     eps = 1e-8
     hd95, assd = boundary_metrics(pred, gt, valid=valid)
     result = {
@@ -335,7 +360,9 @@ def compute_binary_metrics(
         # removes ignored contour elements (see nsd_values).
         result.update(nsd_values(pred, gt, valid, 10.0 / float(px_per_cm)))
     else:
-        result.update({key: float("nan") for key in (*nsd_metric_keys(), *_NSD_DIAGNOSTIC_KEYS)})
+        result.update(
+            {key: float("nan") for key in (*nsd_metric_keys(), *_NSD_DIAGNOSTIC_KEYS)}
+        )
     return result
 
 

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import torch
@@ -38,7 +38,11 @@ def augmentation_config() -> dict:
 
 
 def read_file_list(path: Path) -> list[str]:
-    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 def resolve_sample_path(dataset_root: Path, modality: str, file_name: str) -> Path:
@@ -68,8 +72,12 @@ def repeat_rgb(gray_tensor: torch.Tensor) -> torch.Tensor:
 
 def apply_intensity_augmentation(image: Image.Image, cfg: dict) -> Image.Image:
     if random.random() < float(cfg["intensity_prob"]):
-        image = ImageEnhance.Brightness(image).enhance(random.uniform(*cfg["brightness_range"]))
-        image = ImageEnhance.Contrast(image).enhance(random.uniform(*cfg["contrast_range"]))
+        image = ImageEnhance.Brightness(image).enhance(
+            random.uniform(*cfg["brightness_range"])
+        )
+        image = ImageEnhance.Contrast(image).enhance(
+            random.uniform(*cfg["contrast_range"])
+        )
 
     if random.random() < float(cfg["gamma_prob"]):
         gamma = random.uniform(*cfg["gamma_range"])
@@ -79,16 +87,22 @@ def apply_intensity_augmentation(image: Image.Image, cfg: dict) -> Image.Image:
 
     if random.random() < float(cfg["noise_prob"]):
         array = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
-        array = array + np.random.normal(0.0, float(cfg["gaussian_noise_std"]), size=array.shape)
+        array = array + np.random.normal(
+            0.0, float(cfg["gaussian_noise_std"]), size=array.shape
+        )
         image = Image.fromarray(np.uint8(np.clip(array, 0.0, 1.0) * 255.0), mode="L")
 
     if random.random() < float(cfg["speckle_prob"]):
         array = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
         noise = np.random.normal(0.0, float(cfg["speckle_noise_std"]), size=array.shape)
-        image = Image.fromarray(np.uint8(np.clip(array + array * noise, 0.0, 1.0) * 255.0), mode="L")
+        image = Image.fromarray(
+            np.uint8(np.clip(array + array * noise, 0.0, 1.0) * 255.0), mode="L"
+        )
 
     if random.random() < float(cfg["blur_prob"]):
-        image = image.filter(ImageFilter.GaussianBlur(random.uniform(*cfg["blur_radius_range"])))
+        image = image.filter(
+            ImageFilter.GaussianBlur(random.uniform(*cfg["blur_radius_range"]))
+        )
 
     return image
 
@@ -118,7 +132,9 @@ class CarotidDualModalDataset(Dataset):
                     missing.append(str(path))
         if missing:
             preview = "\n".join(missing[:10])
-            raise FileNotFoundError(f"Missing paired files ({len(missing)} total):\n{preview}")
+            raise FileNotFoundError(
+                f"Missing paired files ({len(missing)} total):\n{preview}"
+            )
 
     def __len__(self) -> int:
         return len(self.file_names)
@@ -138,22 +154,63 @@ class CarotidDualModalDataset(Dataset):
             mask = TF.hflip(mask)
 
         if random.random() < float(self.aug_cfg["affine_prob"]):
-            angle = random.uniform(-float(self.aug_cfg["rotation_degrees"]), float(self.aug_cfg["rotation_degrees"]))
-            max_shift = int(round(float(self.aug_cfg["translate_fraction"]) * self.img_size))
-            translations = (random.randint(-max_shift, max_shift), random.randint(-max_shift, max_shift))
-            scale = random.uniform(float(self.aug_cfg["scale_range"][0]), float(self.aug_cfg["scale_range"][1]))
+            angle = random.uniform(
+                -float(self.aug_cfg["rotation_degrees"]),
+                float(self.aug_cfg["rotation_degrees"]),
+            )
+            max_shift = int(
+                round(float(self.aug_cfg["translate_fraction"]) * self.img_size)
+            )
+            translations = (
+                random.randint(-max_shift, max_shift),
+                random.randint(-max_shift, max_shift),
+            )
+            scale = random.uniform(
+                float(self.aug_cfg["scale_range"][0]),
+                float(self.aug_cfg["scale_range"][1]),
+            )
             shear_limit = float(self.aug_cfg["shear_degrees"])
             shear = random.uniform(-shear_limit, shear_limit) if shear_limit else 0.0
-            bmode = TF.affine(bmode, angle, translations, scale, [shear, 0.0], InterpolationMode.BILINEAR, fill=0)
-            ceus = TF.affine(ceus, angle, translations, scale, [shear, 0.0], InterpolationMode.BILINEAR, fill=0)
-            mask = TF.affine(mask, angle, translations, scale, [shear, 0.0], InterpolationMode.NEAREST, fill=0)
+            bmode = TF.affine(
+                bmode,
+                angle,
+                translations,
+                scale,
+                [shear, 0.0],
+                InterpolationMode.BILINEAR,
+                fill=0,
+            )
+            ceus = TF.affine(
+                ceus,
+                angle,
+                translations,
+                scale,
+                [shear, 0.0],
+                InterpolationMode.BILINEAR,
+                fill=0,
+            )
+            mask = TF.affine(
+                mask,
+                angle,
+                translations,
+                scale,
+                [shear, 0.0],
+                InterpolationMode.NEAREST,
+                fill=0,
+            )
         return bmode, ceus, mask
 
     def __getitem__(self, index: int) -> dict:
         name = self.file_names[index]
-        bmode_original = Image.open(resolve_sample_path(self.dataset_root, "imgs", name)).convert("L")
-        ceus_original = Image.open(resolve_sample_path(self.dataset_root, "ceus", name)).convert("L")
-        mask_original = Image.open(resolve_sample_path(self.dataset_root, "masks", name)).convert("L")
+        bmode_original = Image.open(
+            resolve_sample_path(self.dataset_root, "imgs", name)
+        ).convert("L")
+        ceus_original = Image.open(
+            resolve_sample_path(self.dataset_root, "ceus", name)
+        ).convert("L")
+        mask_original = Image.open(
+            resolve_sample_path(self.dataset_root, "masks", name)
+        ).convert("L")
         original_size = bmode_original.size[::-1]
 
         resize_shape = (self.img_size, self.img_size)
@@ -162,7 +219,9 @@ class CarotidDualModalDataset(Dataset):
         mask = mask_original.resize(resize_shape, Image.NEAREST)
 
         bmode, ceus, mask = self.apply_geometric_augmentation(bmode, ceus, mask)
-        if self.augment and bool(self.aug_cfg["intensity_augmentation_independent_per_modality"]):
+        if self.augment and bool(
+            self.aug_cfg["intensity_augmentation_independent_per_modality"]
+        ):
             bmode = apply_intensity_augmentation(bmode, self.aug_cfg)
             ceus = apply_intensity_augmentation(ceus, self.aug_cfg)
 

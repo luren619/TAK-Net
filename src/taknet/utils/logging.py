@@ -16,7 +16,9 @@ def setup_logger(log_path: Path) -> logging.Logger:
     logger = logging.getLogger(str(log_path))
     logger.handlers.clear()
     logger.setLevel(logging.INFO)
-    formatter = logging.Formatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    formatter = logging.Formatter(
+        "[%(asctime)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+    )
     stream = logging.StreamHandler(sys.stdout)
     stream.setFormatter(formatter)
     file_handler = logging.FileHandler(log_path, encoding="utf-8")
@@ -43,11 +45,15 @@ def seed_everything(seed: int, deterministic: bool = True) -> None:
 
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def expected_count(file_list: Path) -> int:
-    return sum(1 for line in file_list.read_text(encoding="utf-8").splitlines() if line.strip())
+    return sum(
+        1 for line in file_list.read_text(encoding="utf-8").splitlines() if line.strip()
+    )
 
 
 def metric_complete(metric_path: Path, file_list: Path) -> bool:
@@ -57,5 +63,7 @@ def metric_complete(metric_path: Path, file_list: Path) -> bool:
         data = json.loads(metric_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return False
-    return data.get("n") == expected_count(file_list) and data.get("global", {}).get("dice") is not None
-
+    return (
+        data.get("n") == expected_count(file_list)
+        and data.get("global", {}).get("dice") is not None
+    )

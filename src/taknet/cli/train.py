@@ -41,10 +41,14 @@ def main() -> None:
     for fold in cfg.folds:
         fold_name = f"fold_{fold}"
         fold_logger = setup_logger(cfg.output_dir / "logs" / fold_name / "run.log")
-        metric_path = cfg.output_dir / "metrics" / fold_name / f"fold_{fold}_test_metrics.json"
+        metric_path = (
+            cfg.output_dir / "metrics" / fold_name / f"fold_{fold}_test_metrics.json"
+        )
         test_list = cfg.split_root / fold_name / "test_files.txt"
         if args.skip_existing and metric_complete(metric_path, test_list):
-            fold_logger.info("fold %s already has complete metrics: %s", fold, metric_path)
+            fold_logger.info(
+                "fold %s already has complete metrics: %s", fold, metric_path
+            )
             metric_paths.append(metric_path)
             continue
         if not args.evaluate_only:
@@ -53,7 +57,9 @@ def main() -> None:
         metric_paths.append(predict_test_fold(cfg, fold, checkpoint_path, fold_logger))
 
     if len(metric_paths) > 1:
-        summary_path = summarize_metric_files(metric_paths, cfg.output_dir / "metrics" / "test_5fold_summary.json")
+        summary_path = summarize_metric_files(
+            metric_paths, cfg.output_dir / "metrics" / "test_5fold_summary.json"
+        )
         logger.info("summary=%s", summary_path)
 
 

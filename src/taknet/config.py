@@ -57,7 +57,7 @@ class ExperimentConfig:
     enable_aux_head: bool = True
 
     @classmethod
-    def from_json(cls, path: str | Path) -> "ExperimentConfig":
+    def from_json(cls, path: str | Path) -> ExperimentConfig:
         config_path = Path(path)
         data = json.loads(config_path.read_text(encoding="utf-8"))
         root = config_path.resolve().parents[1]
@@ -66,13 +66,22 @@ class ExperimentConfig:
             path_value = Path(value)
             return path_value if path_value.is_absolute() else root / path_value
 
-        path_keys = {"dataset_root", "split_root", "output_dir", "pretrained_path", "ruler_scale_csv"}
+        path_keys = {
+            "dataset_root",
+            "split_root",
+            "output_dir",
+            "pretrained_path",
+            "ruler_scale_csv",
+        }
         resolved: dict[str, Any] = {
-            key: resolve(value) if key in path_keys and value else value for key, value in data.items()
+            key: resolve(value) if key in path_keys and value else value
+            for key, value in data.items()
         }
         return cls(**resolved)
 
-    def with_updates(self, **updates: Any) -> "ExperimentConfig":
+    def with_updates(self, **updates: Any) -> ExperimentConfig:
         values = {field: getattr(self, field) for field in self.__dataclass_fields__}
-        values.update({key: value for key, value in updates.items() if value is not None})
+        values.update(
+            {key: value for key, value in updates.items() if value is not None}
+        )
         return ExperimentConfig(**values)

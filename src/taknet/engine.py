@@ -20,9 +20,9 @@ from .config import ExperimentConfig
 from .data import make_loader, tensor_to_device
 from .evaluation import evaluate_prediction_dir
 from .losses import (
+    foreground_tversky_loss,
     lgd_auxiliary_loss,
     lgd_localization_loss,
-    foreground_tversky_loss,
     segmentation_loss,
     valid_label_mask,
 )
@@ -59,7 +59,9 @@ def validation_metrics(
             batch = tensor_to_device(batch, device)
             logits = model(batch["bmode"], batch["ceus"])
             label = batch["label"].long()
-            losses.append(float(segmentation_loss(logits, label, cfg.num_classes).detach().cpu()))
+            losses.append(
+                float(segmentation_loss(logits, label, cfg.num_classes).detach().cpu())
+            )
             prob = torch.softmax(logits.float(), dim=1)[:, 1]
             valid = valid_label_mask(label)
             pred = (prob > cfg.threshold) & valid
@@ -128,7 +130,12 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
         augment=False,
         shuffle=False,
     )
-    logger.info("fold %s train samples=%s val samples=%s", fold, len(train_loader.dataset), len(val_loader.dataset))
+    logger.info(
+        "fold %s train samples=%s val samples=%s",
+        fold,
+        len(train_loader.dataset),
+        len(val_loader.dataset),
+    )
 
     model = build_model(cfg, device, load_pretrained=True)
     optimizer = AdamW(
@@ -186,16 +193,22 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
 
             for batch_idx, batch in enumerate(train_loader, start=1):
                 batch = tensor_to_device(batch, device)
-                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                with torch.autocast(
+                    device_type=device.type, dtype=amp_dtype, enabled=use_amp
+                ):
                     out = model(batch["bmode"], batch["ceus"], return_aux=True)
                     label = batch["label"].long()
                     seg_loss = segmentation_loss(out["logits"], label, cfg.num_classes)
                     if cfg.foreground_tversky_weight > 0:
-                        seg_loss = seg_loss + cfg.foreground_tversky_weight * foreground_tversky_loss(
-                            out["logits"],
-                            label,
-                            alpha=cfg.foreground_tversky_alpha,
-                            beta=cfg.foreground_tversky_beta,
+                        seg_loss = (
+                            seg_loss
+                            + cfg.foreground_tversky_weight
+                            * foreground_tversky_loss(
+                                out["logits"],
+                                label,
+                                alpha=cfg.foreground_tversky_alpha,
+                                beta=cfg.foreground_tversky_beta,
+                            )
                         )
                     aux_loss = lgd_auxiliary_loss(out["aux_logits"], label)
                     locator_loss = lgd_localization_loss(
@@ -203,7 +216,11 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
                         label,
                         cfg.locator_dilate_radius,
                     )
-                    loss = seg_loss + cfg.lgd_aux_weight * aux_loss + cfg.lgd_locator_weight * locator_loss
+                    loss = (
+                        seg_loss
+                        + cfg.lgd_aux_weight * aux_loss
+                        + cfg.lgd_locator_weight * locator_loss
+                    )
                     scaled_loss = loss / max(1, cfg.grad_accum)
 
                 if scaler.is_enabled():
@@ -216,11 +233,15 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
                 train_aux_values.append(float(aux_loss.detach().cpu()))
                 train_locator_values.append(float(locator_loss.detach().cpu()))
 
-                should_step = batch_idx % cfg.grad_accum == 0 or batch_idx == len(train_loader)
+                should_step = batch_idx % cfg.grad_accum == 0 or batch_idx == len(
+                    train_loader
+                )
                 if should_step:
                     if scaler.is_enabled():
                         scaler.unscale_(optimizer)
-                    grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), cfg.max_grad_norm
+                    )
                     last_grad_norm = float(grad_norm.detach().cpu())
                     if scaler.is_enabled():
                         scaler.step(optimizer)
@@ -230,7 +251,9 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
 
-                if cfg.log_interval > 0 and (batch_idx % cfg.log_interval == 0 or batch_idx == len(train_loader)):
+                if cfg.log_interval > 0 and (
+                    batch_idx % cfg.log_interval == 0 or batch_idx == len(train_loader)
+                ):
                     logger.info(
                         "fold %s epoch %03d batch %04d/%04d loss=%.6f seg=%.6f aux=%.6f locator=%.6f",
                         fold,
@@ -308,7 +331,9 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
     return best_path
 
 
-def load_model_for_inference(cfg: ExperimentConfig, checkpoint_path: Path, device: torch.device) -> nn.Module:
+def load_model_for_inference(
+    cfg: ExperimentConfig, checkpoint_path: Path, device: torch.device
+) -> nn.Module:
     model = build_model(cfg, device, load_pretrained=False)
     checkpoint = torch.load(checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint["model_state"])
@@ -349,9 +374,14 @@ def predict_test_fold(
     with torch.no_grad():
         for batch in test_loader:
             batch = tensor_to_device(batch, device)
-            prob = torch.softmax(model(batch["bmode"], batch["ceus"]).float(), dim=1)[:, 1:2]
+            prob = torch.softmax(model(batch["bmode"], batch["ceus"]).float(), dim=1)[
+                :, 1:2
+            ]
             for item_idx in range(prob.shape[0]):
-                original_size = tuple(int(x) for x in batch["original_size"][item_idx].detach().cpu().tolist())
+                original_size = tuple(
+                    int(x)
+                    for x in batch["original_size"][item_idx].detach().cpu().tolist()
+                )
                 prob_resized = F.interpolate(
                     prob[item_idx : item_idx + 1],
                     size=original_size,
