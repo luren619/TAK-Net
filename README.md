@@ -1,5 +1,7 @@
 # TAK-Net
 
+[![CI](https://github.com/luren619/TAK-Net/actions/workflows/ci.yml/badge.svg)](https://github.com/luren619/TAK-Net/actions/workflows/ci.yml)
+
 Official PyTorch implementation of **TAK-Net**, a paired B-mode/contrast-enhanced
 ultrasound (CEUS) network for carotid wall segmentation in Takayasu arteritis.
 
@@ -10,20 +12,61 @@ TAK-Net contains three task-oriented components:
 - **LGD** predicts a detached localization map and uses it to guide decoder features.
 
 A separate auxiliary segmentation head supervises high-resolution decoder features
-during training and is removed during inference.
+during training. The default inference interface returns only the main logits.
 
 ## Repository scope
 
-This repository contains only the code needed to train, test, and evaluate TAK-Net.
+This repository includes training, evaluation, automated tests and a CPU demo.
 Clinical images, split lists, pretrained weights, checkpoints, and experiment logs are
 not redistributed.
 
-## Installation
+## Quick start
 
-The paper experiments used Python 3.10, PyTorch 2.6.0, and torchvision 0.21.0.
+Run the following commands in a new checkout. Python 3.10, 3.11 and 3.12
+have been tested on CPU. Runtime and development dependencies are defined in
+[pyproject.toml](pyproject.toml). The requirements file delegates to that project.
 
 ```bash
+git clone https://github.com/luren619/TAK-Net.git
 cd TAK-Net
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+taknet-demo
+```
+
+The demo runs the full network with random weights on a synthetic 64 × 64
+pair. It loads the images, computes all three losses, writes a temporary
+mask and scores it. No clinical data, GPU, pretrained archive or network
+access is required after installation. Expect one sample and these shapes.
+
+| Output | Shape (N, C, H, W) |
+| --- | --- |
+| Segmentation logits | 1 × 2 × 64 × 64 |
+| Auxiliary logits | 1 × 1 × 32 × 32 |
+| Localization logits | 1 × 1 × 16 × 16 |
+
+The printed loss and Dice are smoke-test diagnostics. Clinical scores cannot
+be reproduced from this public checkout alone.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| [src/taknet](src/taknet) | Paired data, losses, training, inference and metrics |
+| [models](src/taknet/models) | Dual encoders, DAF, MCE, LGD and transformer decoder |
+| [configs](configs) | Reference experiment settings |
+| [data](data/README.md) and [splits](splits/README.md) | Input format and patient-level partitioning |
+| [tests](tests) | Unit tests and offline integration tests |
+| [docs](docs/reproducibility.md) | Experiment protocol, output files and metric aggregation |
+
+## Paper experiment setup
+
+The paper experiments used Python 3.10, PyTorch 2.6.0, and torchvision 0.21.0.
+For a runtime-only environment, start from the repository root.
+
+```bash
 python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -70,7 +113,7 @@ The paper configuration is provided in
 [`configs/experiment.json`](configs/experiment.json). Paths are resolved relative to the
 repository root. If a ruler-scale CSV is available, set `ruler_scale_csv` to its path to
 report HD95, ASSD, and NSD in millimetres. Otherwise, pixel-based
-metrics are still reported and the millimetre metrics (including NSD) are left blank. The
+metrics are still reported and physical metrics (including NSD) are recorded as NaN. The
 scale CSV accepts the columns `relative_path`, `modality`,
 and `px_per_cm`; only `relative_path` (or `file`) and `px_per_cm` are required.
 
@@ -126,7 +169,22 @@ contour extraction (which would create artificial boundaries). When both contour
 empty, NSD is 1; when exactly one is empty, it is 0. NSD is defined in millimetres and
 therefore requires the ruler-scale CSV.
 
+## Development checks
+
+```bash
+ruff check .
+ruff format --check .
+python -m pytest -q --cov --cov-report=term-missing --cov-fail-under=70
+```
+
+CI runs these checks on pull requests and pushes to main. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the review workflow.
+
 ## Reproducibility notes
+
+See the [run guide](docs/reproducibility.md) for checkpoint selection,
+split checks, per-fold logs, output layout and aggregation conventions.
+
 
 - The default random seed is 42, with deterministic PyTorch operations enabled when available.
 - B-mode and CEUS share geometric augmentation parameters; intensity augmentation is sampled independently.
