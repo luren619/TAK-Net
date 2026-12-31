@@ -1,3 +1,5 @@
+"""Aggregate global and per-image metrics across folds."""
+
 from __future__ import annotations
 
 import csv
@@ -8,6 +10,7 @@ import numpy as np
 
 
 def summarize_metric_files(metric_json: list[Path], output_json: Path) -> Path:
+    """Write fold statistics with equal weight for each finite fold value."""
     records = []
     for fold_index, path in enumerate(metric_json, start=1):
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -34,11 +37,21 @@ def summarize_metric_files(metric_json: list[Path], output_json: Path) -> Path:
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_csv = output_json.with_suffix(".csv")
     summary["files"] = {"summary_csv": str(output_csv)}
-    output_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output_json.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     with output_csv.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
             handle,
-            fieldnames=["scope", "fold_index", "path", "metric", "value", "mean", "std"],
+            fieldnames=[
+                "scope",
+                "fold_index",
+                "path",
+                "metric",
+                "value",
+                "mean",
+                "std",
+            ],
         )
         writer.writeheader()
         for record in records:
@@ -67,4 +80,3 @@ def summarize_metric_files(metric_json: list[Path], output_json: Path) -> Path:
                 }
             )
     return output_json
-

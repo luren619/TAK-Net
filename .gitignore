@@ -6,7 +6,8 @@ __pycache__/
 .venv/
 venv/
 
-data/
+/data/*
+!/data/README.md
 weights/
 outputs/
 checkpoints/
@@ -19,3 +20,30 @@ logs/
 .idea/
 .vscode/
 
+
+# Private manifests and local experiment settings
+/splits/*
+!/splits/README.md
+/configs/*.local.json
+.env
+.env.*
+!.env.example
+*.dcm
+*.nii
+*.nii.gz
+*.ckpt
+*.safetensors
+*.onnx
+*.pem
+*.key
+*.log
+*.tmp
+
+# Packaging, notebooks and test reports
+build/
+dist/
+.ipynb_checkpoints/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml

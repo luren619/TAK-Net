@@ -1,3 +1,5 @@
+"""Evaluate original-resolution binary masks and export CSV and JSON results."""
+
 from __future__ import annotations
 
 import csv
@@ -13,6 +15,7 @@ from .utils.ruler import load_ruler_scale
 
 
 def load_prediction_mask(path: Path) -> np.ndarray:
+    """Read nonzero prediction pixels as foreground."""
     return np.asarray(Image.open(path).convert("L")) > 0
 
 
@@ -21,11 +24,13 @@ def load_ground_truth(
     foreground_value: int = 255,
     ignore_value: int = 128,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Return foreground and validity masks in the original image grid."""
     array = np.asarray(Image.open(path).convert("L"))
     return array == foreground_value, array != ignore_value
 
 
 def resize_like(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Resize a boolean mask by nearest neighbour to (height, width)."""
     if mask.shape == shape:
         return mask
     image = Image.fromarray(mask.astype(np.uint8) * 255, mode="L")
@@ -41,14 +46,17 @@ def evaluate_prediction_dir(
     run_name: str,
     ruler_csv: str | Path | None = None,
 ) -> Path:
+    """Write per-image scores and return the path to the aggregate JSON file."""
+    if not run_name or Path(run_name).name != run_name:
+        raise ValueError("run_name must be a single filename component")
     output_dir.mkdir(parents=True, exist_ok=True)
-    scale = load_ruler_scale(ruler_csv) if ruler_csv and Path(ruler_csv).is_file() else {}
+    scale = (
+        load_ruler_scale(ruler_csv) if ruler_csv and Path(ruler_csv).is_file() else {}
+    )
     rows = []
     global_counts = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     n_calibrated = 0
     file_names = read_file_list(file_list)
-    if not file_names:
-        raise ValueError(f"File list is empty: {file_list}")
     for name in file_names:
         gt_path = resolve_sample_path(gt_dir, "masks", name)
         gt, valid = load_ground_truth(gt_path)
@@ -99,5 +107,7 @@ def evaluate_prediction_dir(
         "files": {"per_image_metrics_csv": str(per_image_csv)},
     }
     output_json = output_dir / f"{run_name}_metrics.json"
-    output_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output_json.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     return output_json

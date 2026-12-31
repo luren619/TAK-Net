@@ -1,15 +1,18 @@
+"""Transformer blocks and decoder adapted from TransUNet for TAK-Net."""
+
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from os.path import join as pjoin
 
 import numpy as np
 import torch
 import torch.nn as nn
+from ml_collections import ConfigDict
 from torch.nn import Dropout, LayerNorm, Linear, Softmax
 
 from . import vit_seg_configs as configs
-
 
 ATTENTION_Q = "MultiHeadDotProductAttention_1/query"
 ATTENTION_K = "MultiHeadDotProductAttention_1/key"
@@ -21,22 +24,30 @@ ATTENTION_NORM = "LayerNorm_0"
 MLP_NORM = "LayerNorm_2"
 
 
-def np2th(weights, conv=False):
+def np2th(weights: np.ndarray, conv: bool = False) -> torch.Tensor:
+    """Convert a NumPy array to a tensor, transposing HWIO kernels to OIHW."""
     if conv:
         weights = weights.transpose([3, 2, 0, 1])
     return torch.from_numpy(weights)
 
 
-def swish(x):
+def swish(x: torch.Tensor) -> torch.Tensor:
+    """Apply the elementwise sigmoid-weighted linear activation."""
     return x * torch.sigmoid(x)
 
 
-ACT2FN = {"gelu": torch.nn.functional.gelu, "relu": torch.nn.functional.relu, "swish": swish}
+ACT2FN = {
+    "gelu": torch.nn.functional.gelu,
+    "relu": torch.nn.functional.relu,
+    "swish": swish,
+}
 
 
 class Attention(nn.Module):
-    def __init__(self, config, vis):
-        super(Attention, self).__init__()
+    """Apply multi-head self-attention to embedded patches."""
+
+    def __init__(self, config: ConfigDict, vis: bool) -> None:
+        super().__init__()
         self.vis = vis
         self.num_attention_heads = config.transformer["num_heads"]
         self.attention_head_size = int(config.hidden_size / self.num_attention_heads)
@@ -52,12 +63,19 @@ class Attention(nn.Module):
 
         self.softmax = Softmax(dim=-1)
 
-    def transpose_for_scores(self, x):
-        new_x_shape = x.size()[:-1] + (self.num_attention_heads, self.attention_head_size)
+    def transpose_for_scores(self, x: torch.Tensor) -> torch.Tensor:
+        """Split token channels into attention heads."""
+        new_x_shape = x.size()[:-1] + (
+            self.num_attention_heads,
+            self.attention_head_size,
+        )
         x = x.view(*new_x_shape)
         return x.permute(0, 2, 1, 3)
 
-    def forward(self, hidden_states):
+    def forward(
+        self, hidden_states: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Return projected tokens and optional per-head attention maps."""
         mixed_query_layer = self.query(hidden_states)
         mixed_key_layer = self.key(hidden_states)
         mixed_value_layer = self.value(hidden_states)
@@ -82,8 +100,10 @@ class Attention(nn.Module):
 
 
 class Mlp(nn.Module):
-    def __init__(self, config):
-        super(Mlp, self).__init__()
+    """Transform each token with a two-layer feed-forward network."""
+
+    def __init__(self, config: ConfigDict) -> None:
+        super().__init__()
         self.fc1 = Linear(config.hidden_size, config.transformer["mlp_dim"])
         self.fc2 = Linear(config.transformer["mlp_dim"], config.hidden_size)
         self.act_fn = ACT2FN["gelu"]
@@ -91,13 +111,14 @@ class Mlp(nn.Module):
 
         self._init_weights()
 
-    def _init_weights(self):
+    def _init_weights(self) -> None:
         nn.init.xavier_uniform_(self.fc1.weight)
         nn.init.xavier_uniform_(self.fc2.weight)
         nn.init.normal_(self.fc1.bias, std=1e-6)
         nn.init.normal_(self.fc2.bias, std=1e-6)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Transform the last dimension while preserving token shape."""
         x = self.fc1(x)
         x = self.act_fn(x)
         x = self.dropout(x)
@@ -107,15 +128,18 @@ class Mlp(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, config, vis):
-        super(Block, self).__init__()
+    """Apply pre-normalized self-attention and feed-forward residuals."""
+
+    def __init__(self, config: ConfigDict, vis: bool) -> None:
+        super().__init__()
         self.hidden_size = config.hidden_size
         self.attention_norm = LayerNorm(config.hidden_size, eps=1e-6)
         self.ffn_norm = LayerNorm(config.hidden_size, eps=1e-6)
         self.ffn = Mlp(config)
         self.attn = Attention(config, vis)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Return updated tokens and optional attention weights."""
         h = x
         x = self.attention_norm(x)
         x, weights = self.attn(x)
@@ -127,7 +151,8 @@ class Block(nn.Module):
         x = x + h
         return x, weights
 
-    def load_from(self, weights, n_block):
+    def load_from(self, weights: Mapping[str, np.ndarray], n_block: str) -> None:
+        """Copy pretrained arrays into the matching model parameters."""
         ROOT = f"Transformer/encoderblock_{n_block}"
         with torch.no_grad():
             query_weight = np2th(weights[pjoin(ROOT, ATTENTION_Q, "kernel")])
@@ -163,22 +188,28 @@ class Block(nn.Module):
             self.ffn.fc1.bias.copy_(mlp_bias_0)
             self.ffn.fc2.bias.copy_(mlp_bias_1)
 
-            self.attention_norm.weight.copy_(np2th(weights[pjoin(ROOT, ATTENTION_NORM, "scale")]))
-            self.attention_norm.bias.copy_(np2th(weights[pjoin(ROOT, ATTENTION_NORM, "bias")]))
+            self.attention_norm.weight.copy_(
+                np2th(weights[pjoin(ROOT, ATTENTION_NORM, "scale")])
+            )
+            self.attention_norm.bias.copy_(
+                np2th(weights[pjoin(ROOT, ATTENTION_NORM, "bias")])
+            )
             self.ffn_norm.weight.copy_(np2th(weights[pjoin(ROOT, MLP_NORM, "scale")]))
             self.ffn_norm.bias.copy_(np2th(weights[pjoin(ROOT, MLP_NORM, "bias")]))
 
 
 class Conv2dReLU(nn.Sequential):
+    """Apply convolution, batch normalization and ReLU."""
+
     def __init__(
-            self,
-            in_channels,
-            out_channels,
-            kernel_size,
-            padding=0,
-            stride=1,
-            use_batchnorm=True,
-    ):
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int,
+        padding: int = 0,
+        stride: int = 1,
+        use_batchnorm: bool = True,
+    ) -> None:
         conv = nn.Conv2d(
             in_channels,
             out_channels,
@@ -191,17 +222,19 @@ class Conv2dReLU(nn.Sequential):
 
         bn = nn.BatchNorm2d(out_channels)
 
-        super(Conv2dReLU, self).__init__(conv, bn, relu)
+        super().__init__(conv, bn, relu)
 
 
 class DecoderBlock(nn.Module):
+    """Upsample by two and fuse an optional skip with two convolutions."""
+
     def __init__(
-            self,
-            in_channels,
-            out_channels,
-            skip_channels=0,
-            use_batchnorm=True,
-    ):
+        self,
+        in_channels: int,
+        out_channels: int,
+        skip_channels: int = 0,
+        use_batchnorm: bool = True,
+    ) -> None:
         super().__init__()
         self.conv1 = Conv2dReLU(
             in_channels + skip_channels,
@@ -219,7 +252,10 @@ class DecoderBlock(nn.Module):
         )
         self.up = nn.UpsamplingBilinear2d(scale_factor=2)
 
-    def forward(self, x, skip=None):
+    def forward(
+        self, x: torch.Tensor, skip: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Fuse the upsampled input with its same-resolution skip."""
         x = self.up(x)
         if skip is not None:
             x = torch.cat([x, skip], dim=1)
@@ -229,15 +265,30 @@ class DecoderBlock(nn.Module):
 
 
 class SegmentationHead(nn.Sequential):
+    """Map decoder features to dense class logits."""
 
-    def __init__(self, in_channels, out_channels, kernel_size=3, upsampling=1):
-        conv2d = nn.Conv2d(in_channels, out_channels, kernel_size=kernel_size, padding=kernel_size // 2)
-        upsampling = nn.UpsamplingBilinear2d(scale_factor=upsampling) if upsampling > 1 else nn.Identity()
-        super().__init__(conv2d, upsampling)
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int = 3,
+        upsampling: int = 1,
+    ) -> None:
+        conv2d = nn.Conv2d(
+            in_channels, out_channels, kernel_size=kernel_size, padding=kernel_size // 2
+        )
+        upsample = (
+            nn.UpsamplingBilinear2d(scale_factor=upsampling)
+            if upsampling > 1
+            else nn.Identity()
+        )
+        super().__init__(conv2d, upsample)
 
 
 class DecoderCup(nn.Module):
-    def __init__(self, config):
+    """Decode transformer tokens through four upsampling stages."""
+
+    def __init__(self, config: ConfigDict) -> None:
         super().__init__()
         self.config = config
         head_channels = 512
@@ -254,18 +305,24 @@ class DecoderCup(nn.Module):
 
         if self.config.n_skip != 0:
             skip_channels = self.config.skip_channels
-            for i in range(4-self.config.n_skip):
-                skip_channels[3-i]=0
+            for i in range(4 - self.config.n_skip):
+                skip_channels[3 - i] = 0
 
         else:
-            skip_channels=[0,0,0,0]
+            skip_channels = [0, 0, 0, 0]
 
         blocks = [
-            DecoderBlock(in_ch, out_ch, sk_ch) for in_ch, out_ch, sk_ch in zip(in_channels, out_channels, skip_channels)
+            DecoderBlock(in_ch, out_ch, sk_ch)
+            for in_ch, out_ch, sk_ch in zip(
+                in_channels, out_channels, skip_channels, strict=True
+            )
         ]
         self.blocks = nn.ModuleList(blocks)
 
-    def forward(self, hidden_states, features=None):
+    def forward(
+        self, hidden_states: torch.Tensor, features: list[torch.Tensor] | None = None
+    ) -> torch.Tensor:
+        """Reconstruct a spatial grid and decode it to image resolution."""
         B, n_patch, hidden = hidden_states.size()
         h, w = int(np.sqrt(n_patch)), int(np.sqrt(n_patch))
         x = hidden_states.permute(0, 2, 1)
@@ -281,5 +338,5 @@ class DecoderCup(nn.Module):
 
 
 CONFIGS = {
-    'R50-ViT-B_16': configs.get_r50_b16_config(),
+    "R50-ViT-B_16": configs.get_r50_b16_config(),
 }

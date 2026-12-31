@@ -1,44 +1,62 @@
-import math
+"""ResNetV2 with multiscale skip outputs adapted from TransUNet."""
 
-from os.path import join as pjoin
 from collections import OrderedDict
+from collections.abc import Mapping
+from os.path import join as pjoin
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 
-def np2th(weights, conv=False):
+def np2th(weights: np.ndarray, conv: bool = False) -> torch.Tensor:
+    """Convert a NumPy array to a tensor, transposing HWIO kernels to OIHW."""
     if conv:
         weights = weights.transpose([3, 2, 0, 1])
     return torch.from_numpy(weights)
 
 
 class StdConv2d(nn.Conv2d):
+    """Standardize each output kernel before convolution."""
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Convolve an NCHW tensor with standardized kernels."""
         w = self.weight
         v, m = torch.var_mean(w, dim=[1, 2, 3], keepdim=True, unbiased=False)
         w = (w - m) / torch.sqrt(v + 1e-5)
-        return F.conv2d(x, w, self.bias, self.stride, self.padding,
-                        self.dilation, self.groups)
+        return F.conv2d(
+            x, w, self.bias, self.stride, self.padding, self.dilation, self.groups
+        )
 
 
-def conv3x3(cin, cout, stride=1, groups=1, bias=False):
-    return StdConv2d(cin, cout, kernel_size=3, stride=stride,
-                     padding=1, bias=bias, groups=groups)
+def conv3x3(
+    cin: int, cout: int, stride: int = 1, groups: int = 1, bias: bool = False
+) -> StdConv2d:
+    """Build a padded three-by-three weight-standardized convolution."""
+    return StdConv2d(
+        cin, cout, kernel_size=3, stride=stride, padding=1, bias=bias, groups=groups
+    )
 
 
-def conv1x1(cin, cout, stride=1, bias=False):
-    return StdConv2d(cin, cout, kernel_size=1, stride=stride,
-                     padding=0, bias=bias)
+def conv1x1(cin: int, cout: int, stride: int = 1, bias: bool = False) -> StdConv2d:
+    """Build a pointwise weight-standardized projection."""
+    return StdConv2d(cin, cout, kernel_size=1, stride=stride, padding=0, bias=bias)
 
 
 class PreActBottleneck(nn.Module):
-    def __init__(self, cin, cout=None, cmid=None, stride=1):
+    """Apply a residual bottleneck with optional projection."""
+
+    def __init__(
+        self,
+        cin: int,
+        cout: int | None = None,
+        cmid: int | None = None,
+        stride: int = 1,
+    ) -> None:
         super().__init__()
         cout = cout or cin
-        cmid = cmid or cout//4
+        cmid = cmid or cout // 4
 
         self.gn1 = nn.GroupNorm(32, cmid, eps=1e-6)
         self.conv1 = conv1x1(cin, cmid, bias=False)
@@ -48,14 +66,14 @@ class PreActBottleneck(nn.Module):
         self.conv3 = conv1x1(cmid, cout, bias=False)
         self.relu = nn.ReLU(inplace=True)
 
-        if (stride != 1 or cin != cout):
+        if stride != 1 or cin != cout:
             self.downsample = conv1x1(cin, cout, stride, bias=False)
             self.gn_proj = nn.GroupNorm(cout, cout)
 
-    def forward(self, x):
-
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Combine a bottleneck update with the projected residual."""
         residual = x
-        if hasattr(self, 'downsample'):
+        if hasattr(self, "downsample"):
             residual = self.downsample(x)
             residual = self.gn_proj(residual)
 
@@ -66,7 +84,10 @@ class PreActBottleneck(nn.Module):
         y = self.relu(residual + y)
         return y
 
-    def load_from(self, weights, n_block, n_unit):
+    def load_from(
+        self, weights: Mapping[str, np.ndarray], n_block: str, n_unit: str
+    ) -> None:
+        """Copy pretrained arrays into the matching model parameters."""
         conv1_weight = np2th(weights[pjoin(n_block, n_unit, "conv1/kernel")], conv=True)
         conv2_weight = np2th(weights[pjoin(n_block, n_unit, "conv2/kernel")], conv=True)
         conv3_weight = np2th(weights[pjoin(n_block, n_unit, "conv3/kernel")], conv=True)
@@ -93,8 +114,10 @@ class PreActBottleneck(nn.Module):
         self.gn3.weight.copy_(gn3_weight.view(-1))
         self.gn3.bias.copy_(gn3_bias.view(-1))
 
-        if hasattr(self, 'downsample'):
-            proj_conv_weight = np2th(weights[pjoin(n_block, n_unit, "conv_proj/kernel")], conv=True)
+        if hasattr(self, "downsample"):
+            proj_conv_weight = np2th(
+                weights[pjoin(n_block, n_unit, "conv_proj/kernel")], conv=True
+            )
             proj_gn_weight = np2th(weights[pjoin(n_block, n_unit, "gn_proj/scale")])
             proj_gn_bias = np2th(weights[pjoin(n_block, n_unit, "gn_proj/bias")])
 
@@ -102,56 +125,137 @@ class PreActBottleneck(nn.Module):
             self.gn_proj.weight.copy_(proj_gn_weight.view(-1))
             self.gn_proj.bias.copy_(proj_gn_bias.view(-1))
 
+
 class ResNetV2(nn.Module):
-    def __init__(self, block_units, width_factor):
+    """Extract deep features and three progressively finer skip maps."""
+
+    def __init__(self, block_units: tuple[int, int, int], width_factor: float) -> None:
         super().__init__()
         width = int(64 * width_factor)
         self.width = width
 
-        self.root = nn.Sequential(OrderedDict([
-            ('conv', StdConv2d(3, width, kernel_size=7, stride=2, bias=False, padding=3)),
-            ('gn', nn.GroupNorm(32, width, eps=1e-6)),
-            ('relu', nn.ReLU(inplace=True)),
-        ]))
+        self.root = nn.Sequential(
+            OrderedDict(
+                [
+                    (
+                        "conv",
+                        StdConv2d(
+                            3, width, kernel_size=7, stride=2, bias=False, padding=3
+                        ),
+                    ),
+                    ("gn", nn.GroupNorm(32, width, eps=1e-6)),
+                    ("relu", nn.ReLU(inplace=True)),
+                ]
+            )
+        )
 
-        self.body = nn.Sequential(OrderedDict([
-            ('block1', nn.Sequential(OrderedDict(
-                [('unit1', PreActBottleneck(cin=width, cout=width*4, cmid=width))] +
+        self.body = nn.Sequential(
+            OrderedDict(
                 [
-                    (f'unit{i:d}', PreActBottleneck(cin=width*4, cout=width*4, cmid=width))
-                    for i in range(2, block_units[0] + 1)
-                ],
-                ))),
-            ('block2', nn.Sequential(OrderedDict(
-                [('unit1', PreActBottleneck(cin=width*4, cout=width*8, cmid=width*2, stride=2))] +
-                [
-                    (f'unit{i:d}', PreActBottleneck(cin=width*8, cout=width*8, cmid=width*2))
-                    for i in range(2, block_units[1] + 1)
-                ],
-                ))),
-            ('block3', nn.Sequential(OrderedDict(
-                [('unit1', PreActBottleneck(cin=width*8, cout=width*16, cmid=width*4, stride=2))] +
-                [
-                    (f'unit{i:d}', PreActBottleneck(cin=width*16, cout=width*16, cmid=width*4))
-                    for i in range(2, block_units[2] + 1)
-                ],
-                ))),
-        ]))
+                    (
+                        "block1",
+                        nn.Sequential(
+                            OrderedDict(
+                                [
+                                    (
+                                        "unit1",
+                                        PreActBottleneck(
+                                            cin=width, cout=width * 4, cmid=width
+                                        ),
+                                    )
+                                ]
+                                + [
+                                    (
+                                        f"unit{i:d}",
+                                        PreActBottleneck(
+                                            cin=width * 4, cout=width * 4, cmid=width
+                                        ),
+                                    )
+                                    for i in range(2, block_units[0] + 1)
+                                ],
+                            )
+                        ),
+                    ),
+                    (
+                        "block2",
+                        nn.Sequential(
+                            OrderedDict(
+                                [
+                                    (
+                                        "unit1",
+                                        PreActBottleneck(
+                                            cin=width * 4,
+                                            cout=width * 8,
+                                            cmid=width * 2,
+                                            stride=2,
+                                        ),
+                                    )
+                                ]
+                                + [
+                                    (
+                                        f"unit{i:d}",
+                                        PreActBottleneck(
+                                            cin=width * 8,
+                                            cout=width * 8,
+                                            cmid=width * 2,
+                                        ),
+                                    )
+                                    for i in range(2, block_units[1] + 1)
+                                ],
+                            )
+                        ),
+                    ),
+                    (
+                        "block3",
+                        nn.Sequential(
+                            OrderedDict(
+                                [
+                                    (
+                                        "unit1",
+                                        PreActBottleneck(
+                                            cin=width * 8,
+                                            cout=width * 16,
+                                            cmid=width * 4,
+                                            stride=2,
+                                        ),
+                                    )
+                                ]
+                                + [
+                                    (
+                                        f"unit{i:d}",
+                                        PreActBottleneck(
+                                            cin=width * 16,
+                                            cout=width * 16,
+                                            cmid=width * 4,
+                                        ),
+                                    )
+                                    for i in range(2, block_units[2] + 1)
+                                ],
+                            )
+                        ),
+                    ),
+                ]
+            )
+        )
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """Return the final feature map and intermediate decoder skips."""
         features = []
         b, c, in_size, _ = x.size()
         x = self.root(x)
         features.append(x)
         x = nn.MaxPool2d(kernel_size=3, stride=2, padding=0)(x)
-        for i in range(len(self.body)-1):
+        for i in range(len(self.body) - 1):
             x = self.body[i](x)
-            right_size = int(in_size / 4 / (i+1))
+            right_size = int(in_size / 4 / (i + 1))
             if x.size()[2] != right_size:
                 pad = right_size - x.size()[2]
-                assert pad < 3 and pad > 0, "x {} should {}".format(x.size(), right_size)
-                feat = torch.zeros((b, x.size()[1], right_size, right_size), device=x.device)
-                feat[:, :, 0:x.size()[2], 0:x.size()[3]] = x[:]
+                if not 0 < pad < 3:
+                    raise ValueError(f"Cannot align {x.shape} to size {right_size}")
+                feat = torch.zeros(
+                    (b, x.size()[1], right_size, right_size), device=x.device
+                )
+                feat[:, :, 0 : x.size()[2], 0 : x.size()[3]] = x[:]
             else:
                 feat = x
             features.append(feat)

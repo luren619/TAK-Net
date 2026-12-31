@@ -1,3 +1,5 @@
+"""Optimize, validate and run inference on a single data fold."""
+
 from __future__ import annotations
 
 import csv
@@ -20,23 +22,26 @@ from .config import ExperimentConfig
 from .data import make_loader, tensor_to_device
 from .evaluation import evaluate_prediction_dir
 from .losses import (
+    foreground_tversky_loss,
     lgd_auxiliary_loss,
     lgd_localization_loss,
-    foreground_tversky_loss,
     segmentation_loss,
     valid_label_mask,
 )
 from .modeling import build_model
+from .models.taknet import TrainingOutput
 from .utils.logging import seed_everything, write_json
 
 
 def device_from_config(cfg: ExperimentConfig) -> torch.device:
+    """Select the requested device with CPU fallback when CUDA is unavailable."""
     if cfg.device.startswith("cuda") and not torch.cuda.is_available():
         return torch.device("cpu")
     return torch.device(cfg.device)
 
 
 def lr_lambda(step: int, warmup_steps: int, total_steps: int) -> float:
+    """Compute a warmup and cosine decay multiplier per optimizer step."""
     if total_steps <= 0:
         return 1.0
     if warmup_steps > 0 and step < warmup_steps:
@@ -51,6 +56,7 @@ def validation_metrics(
     cfg: ExperimentConfig,
     device: torch.device,
 ) -> dict:
+    """Pool valid pixels across validation batches at model resolution."""
     model.eval()
     tp = fp = fn = tn = 0
     losses = []
@@ -59,7 +65,9 @@ def validation_metrics(
             batch = tensor_to_device(batch, device)
             logits = model(batch["bmode"], batch["ceus"])
             label = batch["label"].long()
-            losses.append(float(segmentation_loss(logits, label, cfg.num_classes).detach().cpu()))
+            losses.append(
+                float(segmentation_loss(logits, label, cfg.num_classes).detach().cpu())
+            )
             prob = torch.softmax(logits.float(), dim=1)[:, 1]
             valid = valid_label_mask(label)
             pred = (prob > cfg.threshold) & valid
@@ -87,6 +95,7 @@ def save_checkpoint(
     best_dice: float,
     cfg: ExperimentConfig,
 ) -> None:
+    """Atomically store inference weights and validation metadata."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
@@ -107,7 +116,119 @@ def save_checkpoint(
         temporary_path.unlink(missing_ok=True)
 
 
+def training_losses(
+    out: TrainingOutput, label: torch.Tensor, cfg: ExperimentConfig
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return total, segmentation, auxiliary and localization losses.
+
+    Args:
+        out: Logits returned by TAK-Net with return_aux enabled.
+        label: Integer labels (N, H, W) with 255 marking excluded pixels.
+        cfg: Loss weights, Tversky settings and dilation radius.
+    """
+    seg_loss = segmentation_loss(out["logits"], label, cfg.num_classes)
+    if cfg.foreground_tversky_weight > 0:
+        seg_loss = seg_loss + cfg.foreground_tversky_weight * foreground_tversky_loss(
+            out["logits"],
+            label,
+            alpha=cfg.foreground_tversky_alpha,
+            beta=cfg.foreground_tversky_beta,
+        )
+    aux_loss = lgd_auxiliary_loss(out["aux_logits"], label)
+    locator_loss = lgd_localization_loss(
+        out["locator_logits"],
+        label,
+        cfg.locator_dilate_radius,
+    )
+    loss = (
+        seg_loss + cfg.lgd_aux_weight * aux_loss + cfg.lgd_locator_weight * locator_loss
+    )
+    return loss, seg_loss, aux_loss, locator_loss
+
+
+def _train_epoch(
+    model: nn.Module,
+    train_loader: DataLoader,
+    optimizer: AdamW,
+    scheduler: torch.optim.lr_scheduler.LambdaLR,
+    scaler: torch.amp.GradScaler,
+    cfg: ExperimentConfig,
+    device: torch.device,
+    fold: int,
+    epoch: int,
+    logger: logging.Logger,
+) -> dict[str, float]:
+    use_amp = device.type == "cuda" and cfg.mixed_precision in {"bf16", "fp16"}
+    amp_dtype = torch.bfloat16 if cfg.mixed_precision == "bf16" else torch.float16
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+    train_loss_values = []
+    train_seg_values = []
+    train_aux_values = []
+    train_locator_values = []
+    last_grad_norm = 0.0
+
+    for batch_idx, batch in enumerate(train_loader, start=1):
+        batch = tensor_to_device(batch, device)
+        with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+            out = model(batch["bmode"], batch["ceus"], return_aux=True)
+            label = batch["label"].long()
+            loss, seg_loss, aux_loss, locator_loss = training_losses(out, label, cfg)
+            scaled_loss = loss / max(1, cfg.grad_accum)
+
+        if scaler.is_enabled():
+            scaler.scale(scaled_loss).backward()
+        else:
+            scaled_loss.backward()
+
+        train_loss_values.append(float(loss.detach().cpu()))
+        train_seg_values.append(float(seg_loss.detach().cpu()))
+        train_aux_values.append(float(aux_loss.detach().cpu()))
+        train_locator_values.append(float(locator_loss.detach().cpu()))
+
+        should_step = batch_idx % cfg.grad_accum == 0 or batch_idx == len(train_loader)
+        if should_step:
+            if scaler.is_enabled():
+                scaler.unscale_(optimizer)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(), cfg.max_grad_norm
+            )
+            last_grad_norm = float(grad_norm.detach().cpu())
+            if scaler.is_enabled():
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad(set_to_none=True)
+
+        if cfg.log_interval > 0 and (
+            batch_idx % cfg.log_interval == 0 or batch_idx == len(train_loader)
+        ):
+            logger.info(
+                "fold %s epoch %03d batch %04d/%04d loss=%.6f "
+                "seg=%.6f aux=%.6f locator=%.6f",
+                fold,
+                epoch,
+                batch_idx,
+                len(train_loader),
+                float(loss.detach().cpu()),
+                float(seg_loss.detach().cpu()),
+                float(aux_loss.detach().cpu()),
+                float(locator_loss.detach().cpu()),
+            )
+
+    return {
+        "train_loss": float(np.mean(train_loss_values)),
+        "train_seg_loss": float(np.mean(train_seg_values)),
+        "train_aux_loss": float(np.mean(train_aux_values)),
+        "train_locator_loss": float(np.mean(train_locator_values)),
+        "grad_norm": last_grad_norm,
+    }
+
+
 def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> Path:
+    """Fit one fold and return the checkpoint with the highest validation Dice."""
     device = device_from_config(cfg)
     seed_everything(cfg.seed)
     fold_name = f"fold_{fold}"
@@ -128,7 +249,12 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
         augment=False,
         shuffle=False,
     )
-    logger.info("fold %s train samples=%s val samples=%s", fold, len(train_loader.dataset), len(val_loader.dataset))
+    logger.info(
+        "fold %s train samples=%s val samples=%s",
+        fold,
+        len(train_loader.dataset),
+        len(val_loader.dataset),
+    )
 
     model = build_model(cfg, device, load_pretrained=True)
     optimizer = AdamW(
@@ -145,8 +271,9 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
         lr_lambda=lambda step: lr_lambda(step, cfg.warmup_steps, total_steps),
     )
     use_amp = device.type == "cuda" and cfg.mixed_precision in {"bf16", "fp16"}
-    amp_dtype = torch.bfloat16 if cfg.mixed_precision == "bf16" else torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp and amp_dtype == torch.float16)
+    scaler = torch.amp.GradScaler(
+        "cuda", enabled=use_amp and cfg.mixed_precision == "fp16"
+    )
     csv_path = log_dir / "train_history.csv"
     best_dice = -1.0
     best_epoch = -1
@@ -175,85 +302,26 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
         writer.writeheader()
 
         for epoch in range(1, cfg.epochs + 1):
-            model.train()
-            optimizer.zero_grad(set_to_none=True)
-            train_loss_values = []
-            train_seg_values = []
-            train_aux_values = []
-            train_locator_values = []
-            last_grad_norm = 0.0
             epoch_start = time.time()
-
-            for batch_idx, batch in enumerate(train_loader, start=1):
-                batch = tensor_to_device(batch, device)
-                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    out = model(batch["bmode"], batch["ceus"], return_aux=True)
-                    label = batch["label"].long()
-                    seg_loss = segmentation_loss(out["logits"], label, cfg.num_classes)
-                    if cfg.foreground_tversky_weight > 0:
-                        seg_loss = seg_loss + cfg.foreground_tversky_weight * foreground_tversky_loss(
-                            out["logits"],
-                            label,
-                            alpha=cfg.foreground_tversky_alpha,
-                            beta=cfg.foreground_tversky_beta,
-                        )
-                    aux_loss = lgd_auxiliary_loss(out["aux_logits"], label)
-                    locator_loss = lgd_localization_loss(
-                        out["locator_logits"],
-                        label,
-                        cfg.locator_dilate_radius,
-                    )
-                    loss = seg_loss + cfg.lgd_aux_weight * aux_loss + cfg.lgd_locator_weight * locator_loss
-                    scaled_loss = loss / max(1, cfg.grad_accum)
-
-                if scaler.is_enabled():
-                    scaler.scale(scaled_loss).backward()
-                else:
-                    scaled_loss.backward()
-
-                train_loss_values.append(float(loss.detach().cpu()))
-                train_seg_values.append(float(seg_loss.detach().cpu()))
-                train_aux_values.append(float(aux_loss.detach().cpu()))
-                train_locator_values.append(float(locator_loss.detach().cpu()))
-
-                should_step = batch_idx % cfg.grad_accum == 0 or batch_idx == len(train_loader)
-                if should_step:
-                    if scaler.is_enabled():
-                        scaler.unscale_(optimizer)
-                    grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
-                    last_grad_norm = float(grad_norm.detach().cpu())
-                    if scaler.is_enabled():
-                        scaler.step(optimizer)
-                        scaler.update()
-                    else:
-                        optimizer.step()
-                    scheduler.step()
-                    optimizer.zero_grad(set_to_none=True)
-
-                if cfg.log_interval > 0 and (batch_idx % cfg.log_interval == 0 or batch_idx == len(train_loader)):
-                    logger.info(
-                        "fold %s epoch %03d batch %04d/%04d loss=%.6f seg=%.6f aux=%.6f locator=%.6f",
-                        fold,
-                        epoch,
-                        batch_idx,
-                        len(train_loader),
-                        float(loss.detach().cpu()),
-                        float(seg_loss.detach().cpu()),
-                        float(aux_loss.detach().cpu()),
-                        float(locator_loss.detach().cpu()),
-                    )
-
+            train_metrics = _train_epoch(
+                model,
+                train_loader,
+                optimizer,
+                scheduler,
+                scaler,
+                cfg,
+                device,
+                fold,
+                epoch,
+                logger,
+            )
             metrics = validation_metrics(model, val_loader, cfg, device)
             current_lr = optimizer.param_groups[0]["lr"]
             row = {
                 "epoch": epoch,
-                "train_loss": float(np.mean(train_loss_values)),
-                "train_seg_loss": float(np.mean(train_seg_values)),
-                "train_aux_loss": float(np.mean(train_aux_values)),
-                "train_locator_loss": float(np.mean(train_locator_values)),
+                **train_metrics,
                 **metrics,
                 "lr": current_lr,
-                "grad_norm": last_grad_norm,
             }
             writer.writerow(row)
             handle.flush()
@@ -270,7 +338,7 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
                 metrics["val_dice"],
                 metrics["val_iou"],
                 current_lr,
-                last_grad_norm,
+                row["grad_norm"],
                 time.time() - epoch_start,
             )
 
@@ -287,7 +355,8 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
 
             if epoch >= cfg.min_epochs and epochs_without_improvement >= cfg.patience:
                 logger.info(
-                    "fold %s early stopping at epoch %s, best_epoch=%s best_val_dice=%.6f",
+                    "fold %s early stopping at epoch %s, best_epoch=%s "
+                    "best_val_dice=%.6f",
                     fold,
                     epoch,
                     best_epoch,
@@ -308,7 +377,10 @@ def train_one_fold(cfg: ExperimentConfig, fold: int, logger: logging.Logger) -> 
     return best_path
 
 
-def load_model_for_inference(cfg: ExperimentConfig, checkpoint_path: Path, device: torch.device) -> nn.Module:
+def load_model_for_inference(
+    cfg: ExperimentConfig, checkpoint_path: Path, device: torch.device
+) -> nn.Module:
+    """Restore a saved model in evaluation mode without external weights."""
     model = build_model(cfg, device, load_pretrained=False)
     checkpoint = torch.load(checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint["model_state"])
@@ -317,6 +389,7 @@ def load_model_for_inference(cfg: ExperimentConfig, checkpoint_path: Path, devic
 
 
 def save_prediction_png(mask: np.ndarray, path: Path) -> None:
+    """Store a binary (H, W) mask as grayscale values 0 and 255."""
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(mask.astype(np.uint8) * 255, mode="L").save(path)
 
@@ -327,6 +400,7 @@ def predict_test_fold(
     checkpoint_path: Path,
     logger: logging.Logger,
 ) -> Path:
+    """Restore predicted probabilities to native size and score the test split."""
     device = device_from_config(cfg)
     fold_name = f"fold_{fold}"
     pred_mask_dir = cfg.output_dir / "outputs" / fold_name / "pred_masks"
@@ -349,9 +423,14 @@ def predict_test_fold(
     with torch.no_grad():
         for batch in test_loader:
             batch = tensor_to_device(batch, device)
-            prob = torch.softmax(model(batch["bmode"], batch["ceus"]).float(), dim=1)[:, 1:2]
+            prob = torch.softmax(model(batch["bmode"], batch["ceus"]).float(), dim=1)[
+                :, 1:2
+            ]
             for item_idx in range(prob.shape[0]):
-                original_size = tuple(int(x) for x in batch["original_size"][item_idx].detach().cpu().tolist())
+                original_size = tuple(
+                    int(x)
+                    for x in batch["original_size"][item_idx].detach().cpu().tolist()
+                )
                 prob_resized = F.interpolate(
                     prob[item_idx : item_idx + 1],
                     size=original_size,
