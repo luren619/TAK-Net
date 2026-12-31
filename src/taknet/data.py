@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -42,11 +43,20 @@ def augmentation_config() -> dict:
 
 def read_file_list(path: Path) -> list[str]:
     """Read non-empty relative sample names in split order."""
-    return [
+    entries = [
         line.strip()
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    if not entries:
+        raise ValueError(f"File list is empty: {path}")
+    names = []
+    for entry in entries:
+        sample = Path(entry)
+        if sample.is_absolute() or ".." in sample.parts or not sample.name:
+            raise ValueError(f"Expected relative sample names in {path}")
+        names.append(sample.as_posix())
+    return names
 
 
 def resolve_sample_path(dataset_root: Path, modality: str, file_name: str) -> Path:
@@ -249,6 +259,14 @@ class CarotidDualModalDataset(Dataset):
         }
 
 
+def _seed_worker(worker_id: int, *, seed: int) -> None:
+    # DataLoader workers started with spawn must be able to import this function.
+    worker_seed = seed + worker_id
+    random.seed(worker_seed)
+    np.random.seed(worker_seed % (2**32))
+    torch.manual_seed(worker_seed)
+
+
 def make_loader(
     cfg: ExperimentConfig,
     file_list: Path,
@@ -264,19 +282,13 @@ def make_loader(
         aug_cfg=augmentation_config(),
     )
 
-    def worker_init(worker_id: int) -> None:
-        worker_seed = cfg.seed + worker_id
-        random.seed(worker_seed)
-        np.random.seed(worker_seed % (2**32))
-        torch.manual_seed(worker_seed)
-
     return DataLoader(
         dataset,
         batch_size=cfg.batch_size,
         shuffle=shuffle,
         num_workers=cfg.num_workers,
         pin_memory=torch.cuda.is_available(),
-        worker_init_fn=worker_init,
+        worker_init_fn=partial(_seed_worker, seed=cfg.seed),
     )
 
 

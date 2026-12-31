@@ -6,8 +6,9 @@ import argparse
 from pathlib import Path
 
 from taknet.config import ExperimentConfig
-from taknet.engine import predict_test_fold, train_one_fold
+from taknet.engine import device_from_config, predict_test_fold, train_one_fold
 from taknet.utils.logging import metric_complete, setup_logger
+from taknet.utils.provenance import record_run
 from taknet.utils.summary import summarize_metric_files
 
 
@@ -55,6 +56,10 @@ def main() -> None:
             )
             metric_paths.append(metric_path)
             continue
+        manifest = record_run(
+            cfg, fold, device_from_config(cfg), evaluate_only=args.evaluate_only
+        )
+        fold_logger.info("manifest=%s", manifest)
         if not args.evaluate_only:
             train_one_fold(cfg, fold, fold_logger)
         checkpoint_path = cfg.output_dir / "checkpoints" / fold_name / "best_model.pth"

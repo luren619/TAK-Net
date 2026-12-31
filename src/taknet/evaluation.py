@@ -47,6 +47,8 @@ def evaluate_prediction_dir(
     ruler_csv: str | Path | None = None,
 ) -> Path:
     """Write per-image scores and return the path to the aggregate JSON file."""
+    if not run_name or Path(run_name).name != run_name:
+        raise ValueError("run_name must be a single filename component")
     output_dir.mkdir(parents=True, exist_ok=True)
     scale = (
         load_ruler_scale(ruler_csv) if ruler_csv and Path(ruler_csv).is_file() else {}
@@ -55,8 +57,6 @@ def evaluate_prediction_dir(
     global_counts = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     n_calibrated = 0
     file_names = read_file_list(file_list)
-    if not file_names:
-        raise ValueError(f"File list is empty: {file_list}")
     for name in file_names:
         gt_path = resolve_sample_path(gt_dir, "masks", name)
         gt, valid = load_ground_truth(gt_path)
